@@ -48,6 +48,7 @@ services:
     environment:
       TRACKER_DB_PATH: /tracker-data/ik_tracker.db
       TRACKER_API_URL: http://backend:8000
+      TELEGRAM_GAMES_CHAT_ID: ${TELEGRAM_GAMES_CHAT_ID:-}
     volumes:
       - ${BOT_DATA_DIR:-./bot/database}:/app/database
       - ${BOT_WHISPER_CACHE_DIR:-./bot/whisper-cache}:/app/whisper-cache

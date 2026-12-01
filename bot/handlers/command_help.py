@@ -1,7 +1,7 @@
 from aiogram import Router, F
 from aiogram.types import Message
 
-from handlers.command_admin import is_admin
+from handlers.command_admin import can_post_to_flood, is_admin
 from handlers.command_mod import is_mod
 
 help_router = Router()
@@ -101,7 +101,10 @@ async def with_admin_block(text: str, message: Message) -> str:
         return text
     if not await is_admin(message.from_user.id):
         return text
-    return f"{text}\n\n{ADMIN_HELP}"
+    text = f"{text}\n\n{ADMIN_HELP}"
+    if can_post_to_flood(message.from_user):
+        text += "\n<code>!чат текст</code> — отправить сообщение во флуд ИК от лица бота"
+    return text
 
 
 async def with_mod_block(text: str, message: Message) -> str:
