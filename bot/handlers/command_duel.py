@@ -56,7 +56,7 @@ OLEG_IDS: set[int] = set()
 ANATOLY_TAGS = {"yanejettt"}
 ANATOLY_IDS: set[int] = set()
 KSENIA_TAG = "kkeywest"
-KSENIA_VICTORY_TEXT = "prod. Зенищева. Победа"
+KSENIA_VICTORY_HTML = "<b><u>F&amp;U prod. Зенищева. Победа</u></b>"
 KSENIA_OPPONENTS = {
     frozenset(("олег", "никитин")),
     frozenset(("никита", "бородин")),
@@ -113,7 +113,7 @@ async def _plain_name(
     session, user_id: int, username: str | None, display: str | None
 ) -> str:
     """Имя без тега и без ссылки — «Имя Фамилия» из базы актива,
-    иначе имя из телеграма. Для списков (!мирные, !кладбище, флаги),
+    иначе имя из телеграма. Для списков и флагов,
     где пинговать никого не надо. Ищем по tg_id, потом по тегу —
     скрытые профили без @тега тоже находятся."""
     return html.escape(await display_name(session, user_id, username, display))
@@ -250,10 +250,6 @@ async def duel_cmd(message: Message):
         await dao.kill(message.chat.id, *loser)
         await dao.record_duel(message.chat.id, winner, loser)
 
-    if _is_ksenia(winner[1]):
-        await message.answer(KSENIA_VICTORY_TEXT)
-        return
-
     # Толя выносит Милану: вместо результата — лишь один текст.
     # ФИО сверены с базой актива: Козьмин Анатолий Владиславович (yanejettt),
     # Хафизова Милана Ильфатовна (milana00_00).
@@ -261,9 +257,13 @@ async def duel_cmd(message: Message):
             and _is_milana(loser[0], loser[1])):
         await message.answer("Хафизова Милана Ильфатовна уволилась из ИК")
         return
+    death = f"{_who(*loser)} умер! Воскрешение запланировано через час."
+    if _is_ksenia(winner[1]):
+        await message.answer(f"{death}\n\n{KSENIA_VICTORY_HTML}", parse_mode="HTML")
+        return
+
     await message.answer(
-        f"{_who(*loser, prefer_name=True)} умер! Воскрешение запланировано через час. "
-        f"Наслаждайся победой {_who(*winner, prefer_name=True)}",
+        f"{death} Наслаждайся победой {_who(*winner, prefer_name=True)}",
         parse_mode="HTML",
     )
     # Олег вызывает Анатолия: кроме результата дуэли — пара про отбор в ПК.
@@ -454,10 +454,8 @@ async def graveyard_cmd(message: Message):
         for soul in dead:
             left = soul.resurrect_at - now
             when = "вот-вот" if left.total_seconds() <= 0 else f"через {_left(left)}"
-            name = await _plain_name(
-                session, soul.user_id, soul.username, soul.display
-            )
-            lines.append(f"• {name} — воскреснет {when}")
+            who = _who(soul.user_id, soul.username, soul.display)
+            lines.append(f"• {who} — воскреснет {when}")
     await message.answer("\n".join(lines), parse_mode="HTML")
 
 
@@ -660,13 +658,14 @@ async def mathduel_answer(message: Message):
             message.chat.id, loser[0], loser[1], loser[2], ttl=MATH_MUTE
         )
 
+    defeat = f"{_who(*loser)} повержен и молчит 10 минут."
     if _is_ksenia(me[1]):
-        await message.answer(KSENIA_VICTORY_TEXT)
+        await message.answer(f"{defeat}\n\n{KSENIA_VICTORY_HTML}", parse_mode="HTML")
         return
 
     await message.answer(
         f"🏆 {_who(*winner)} первым ответил правильно: <b>{duel.answer}</b>!\n"
-        f"{_who(*loser)} повержен и молчит 10 минут.",
+        f"{defeat}",
         parse_mode="HTML",
     )
 

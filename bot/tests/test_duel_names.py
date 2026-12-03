@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from database.duel_dao import DuelDAO
 from database.models import Activists, Base
 from database.profile_models import ActivistLink
-from handlers import command_bar, command_duel, command_kalik
+from handlers import command_admin, command_bar, command_duel, command_kalik
+from utils import duel_scheduler
+
+
+VICTORY_HTML = "<b><u>F&amp;U prod. Зенищева. Победа</u></b>"
 
 
 def user(user_id, username, full_name):
@@ -65,7 +69,11 @@ class DuelNamesTests(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(opponent=opponent.full_name, sender=sender.id):
                         msg = message(next(chats), sender, target)
                         await command_duel.duel_cmd(msg)
-                        msg.answer.assert_awaited_once_with("prod. Зенищева. Победа")
+                        msg.answer.assert_awaited_once()
+                        self.assertTrue(msg.answer.await_args.args[0].endswith(
+                            f" умер! Воскрешение запланировано через час.\n\n{VICTORY_HTML}"
+                        ))
+                        self.assertEqual(msg.answer.await_args.kwargs, {"parse_mode": "HTML"})
                         async with self.maker() as session:
                             dao = DuelDAO(session)
                             self.assertIsNotNone(await dao.is_dead(msg.chat.id, opponent.id))
@@ -82,7 +90,11 @@ class DuelNamesTests(unittest.IsolatedAsyncioTestCase):
             await command_duel.duel_cmd(win)
             await command_duel.duel_cmd(loss)
         self.assertEqual(draw.call_count, 2)
-        win.answer.assert_awaited_once_with("prod. Зенищева. Победа")
+        win.answer.assert_awaited_once_with(
+            "@yanejettt умер! Воскрешение запланировано через час.\n\n"
+            + VICTORY_HTML,
+            parse_mode="HTML",
+        )
         result = loss.answer.await_args.args[0]
         self.assertIn(">Анатолий Козьмин</a>", result)
         self.assertNotIn("yanejettt", result)
@@ -93,7 +105,40 @@ class DuelNamesTests(unittest.IsolatedAsyncioTestCase):
         msg = message(-23, self.ksenia, text="700")
         with patch.dict(command_duel.MATH, {-23: duel}):
             await command_duel.mathduel_answer(msg)
-        msg.answer.assert_awaited_once_with("prod. Зенищева. Победа")
+        msg.answer.assert_awaited_once_with(
+            "@yanejettt повержен и молчит 10 минут.\n\n" + VICTORY_HTML,
+            parse_mode="HTML",
+        )
+
+    async def test_death_graveyard_and_revival_show_username(self):
+        duel = message(-25, self.anatoly, self.zarina)
+        with patch.object(command_duel.random, "random", return_value=0.9):
+            await command_duel.duel_cmd(duel)
+        duel.answer.assert_awaited_once_with(
+            "@yanejettt умер! Воскрешение запланировано через час. "
+            'Наслаждайся победой <a href="tg://user?id=102">Зарина Аюпова</a>',
+            parse_mode="HTML",
+        )
+
+        graveyard = message(-25, self.zarina, text="!кладбище")
+        await command_duel.graveyard_cmd(graveyard)
+        self.assertIn("@yanejettt — воскреснет", graveyard.answer.await_args.args[0])
+
+        async with self.maker() as session:
+            soul = await DuelDAO(session).is_dead(-25, self.anatoly.id)
+            resurrection_time = soul.resurrect_at
+
+        notice = "Возрадуемся! @yanejettt воскрес!\nУдачи в следующий раз"
+        manual_bot = SimpleNamespace(send_message=AsyncMock())
+        await command_admin._announce_revive(manual_bot, soul)
+        manual_bot.send_message.assert_awaited_once_with(-25, notice, parse_mode="HTML")
+
+        scheduler_bot = SimpleNamespace(send_message=AsyncMock())
+        with patch.object(duel_scheduler, "async_session_maker", self.maker), patch.object(
+            duel_scheduler, "msk_now", return_value=resurrection_time
+        ):
+            self.assertEqual(await duel_scheduler.duel_tick(scheduler_bot), (1, 0))
+        scheduler_bot.send_message.assert_awaited_once_with(-25, notice, parse_mode="HTML")
 
     async def test_bar_and_kalik_use_profile_name_including_old_top_entries(self):
         for play, top, dao_type, save in (
