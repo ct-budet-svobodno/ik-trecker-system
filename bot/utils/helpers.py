@@ -17,12 +17,22 @@ def msk_now():
     return datetime.now(MSK).replace(tzinfo=None)
 
 
+_FIRST_NAME_FIRST = {
+    ("анатолий", "козьмин"),
+    ("анатолий", "казьмин"),
+    ("зарина", "аюпова"),
+}
+
+
 def first_last(fio: str) -> str:
     """'Фамилия Имя Отчество' → 'Имя Фамилия'"""
     parts = fio.strip().split()
     if len(parts) >= 2:
+        # В старых анкетах встречается и прямой порядок у этих записей.
+        if (parts[0].casefold(), parts[1].casefold()) in _FIRST_NAME_FIRST:
+            return f"{parts[0]} {parts[1]}"
         return f"{parts[1]} {parts[0]}"
-    return fio
+    return fio.strip()
 
 
 def mention(tg_username: str | None) -> str:

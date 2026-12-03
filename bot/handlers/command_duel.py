@@ -1,7 +1,7 @@
 """Дуэли, рулетка, белый флаг.
 
-!дуэль @тег (или ответом на сообщение) — победитель случаен: может пасть
-как вызванный, так и вызвавший. Проигравший умирает на час: все его
+!дуэль @тег (или ответом на сообщение) — победитель обычно случаен: может
+пасть как вызванный, так и вызвавший. Проигравший умирает на час: все его
 сообщения во флуде трёт мидлварь (middlewares/dead_mute.py), через час
 планировщик воскрешает.
 
@@ -55,6 +55,15 @@ OLEG_TAGS = {"o1ezheq"}
 OLEG_IDS: set[int] = set()
 ANATOLY_TAGS = {"yanejettt"}
 ANATOLY_IDS: set[int] = set()
+KSENIA_TAG = "kkeywest"
+KSENIA_VICTORY_TEXT = "prod. Зенищева. Победа"
+KSENIA_OPPONENTS = {
+    frozenset(("олег", "никитин")),
+    frozenset(("никита", "бородин")),
+    frozenset(("зарина", "аюпова")),
+    frozenset(("дима", "коротков")),
+    frozenset(("дмитрий", "коротков")),
+}
 
 SHALNAYA_HIT_CHANCE = 3 / 4
 # Шальная — штука громкая, поэтому не чаще раза в 15 минут на чат.
@@ -90,11 +99,11 @@ class FirstWords(BaseFilter):
         return any(text == cmd or text.startswith(cmd + " ") for cmd in self.commands)
 
 
-def _who(user_id: int, username: str | None, display: str | None) -> str:
-    """Как показать человека: @тег, а если тега нет — кликабельная ссылка
-    (работает и пингует даже без username)."""
+def _who(user_id: int, username: str | None, display: str | None,
+         *, prefer_name: bool = False) -> str:
+    """Показать @тег или имя со ссылкой на профиль."""
     tag = (username or "").strip().lstrip("@")
-    if tag:
+    if tag and not prefer_name:
         return f"@{tag}"
     name = html.escape((display or "").strip() or "боец")
     return f'<a href="tg://user?id={user_id}">{name}</a>'
@@ -103,7 +112,7 @@ def _who(user_id: int, username: str | None, display: str | None) -> str:
 async def _plain_name(
     session, user_id: int, username: str | None, display: str | None
 ) -> str:
-    """Имя без тега и без ссылки — «Фамилия Имя» из базы актива,
+    """Имя без тега и без ссылки — «Имя Фамилия» из базы актива,
     иначе имя из телеграма. Для списков (!мирные, !кладбище, флаги),
     где пинговать никого не надо. Ищем по tg_id, потом по тегу —
     скрытые профили без @тега тоже находятся."""
@@ -130,6 +139,15 @@ def _is_anatoly(user_id: int, username: str | None) -> bool:
     if user_id in ANATOLY_IDS:
         return True
     return (username or "").strip().lstrip("@").casefold() in ANATOLY_TAGS
+
+
+def _is_ksenia(username: str | None) -> bool:
+    return (username or "").strip().lstrip("@").casefold() == KSENIA_TAG
+
+
+def _is_ksenia_opponent(user_id: int, username: str, display: str) -> bool:
+    names = frozenset(display.casefold().split()[:2])
+    return _is_oleg(user_id, username) or names in KSENIA_OPPONENTS or "эвелина" in names
 
 
 async def _resolve_target(message: Message) -> tuple[int, str, str] | None:
@@ -211,23 +229,30 @@ async def duel_cmd(message: Message):
             )
             return
 
-        # Победитель случаен: пасть может и вызвавший. Кроме пары
-        # Милана — Олег: там выигрывает только Милана, в любую сторону.
-        # С остальными у неё честная монетка, как у всех.
-        milana_target = _is_milana(target_id, target_tag)
-        milana_me = _is_milana(me_id, me_tag)
-        oleg_target = _is_oleg(target_id, target_tag)
-        oleg_me = _is_oleg(me_id, me_tag)
-        if milana_target and oleg_me:
-            loser, winner = (me_id, me_tag, me_name), (target_id, target_tag, target_name)
-        elif milana_me and oleg_target:
-            loser, winner = (target_id, target_tag, target_name), (me_id, me_tag, me_name)
+        me_name = await display_name(session, me_id, me_tag, me_name)
+        target_name = await display_name(session, target_id, target_tag, target_name)
+        me = (me_id, me_tag, me_name)
+        opponent = (target_id, target_tag, target_name)
+
+        # Особые пары проверяются в обе стороны вызова.
+        if _is_ksenia(me_tag) and _is_ksenia_opponent(*opponent):
+            winner, loser = me, opponent
+        elif _is_ksenia(target_tag) and _is_ksenia_opponent(*me):
+            winner, loser = opponent, me
+        elif _is_milana(me_id, me_tag) and _is_oleg(target_id, target_tag):
+            winner, loser = me, opponent
+        elif _is_milana(target_id, target_tag) and _is_oleg(me_id, me_tag):
+            winner, loser = opponent, me
         elif random.random() < 0.5:
-            loser, winner = (target_id, target_tag, target_name), (me_id, me_tag, me_name)
+            winner, loser = me, opponent
         else:
-            loser, winner = (me_id, me_tag, me_name), (target_id, target_tag, target_name)
-        await dao.kill(message.chat.id, loser[0], loser[1], loser[2])
+            winner, loser = opponent, me
+        await dao.kill(message.chat.id, *loser)
         await dao.record_duel(message.chat.id, winner, loser)
+
+    if _is_ksenia(winner[1]):
+        await message.answer(KSENIA_VICTORY_TEXT)
+        return
 
     # Толя выносит Милану: вместо результата — лишь один текст.
     # ФИО сверены с базой актива: Козьмин Анатолий Владиславович (yanejettt),
@@ -237,8 +262,8 @@ async def duel_cmd(message: Message):
         await message.answer("Хафизова Милана Ильфатовна уволилась из ИК")
         return
     await message.answer(
-        f"{_who(*loser)} умер! Воскрешение запланировано через час. "
-        f"Наслаждайся победой {_who(*winner)}",
+        f"{_who(*loser, prefer_name=True)} умер! Воскрешение запланировано через час. "
+        f"Наслаждайся победой {_who(*winner, prefer_name=True)}",
         parse_mode="HTML",
     )
     # Олег вызывает Анатолия: кроме результата дуэли — пара про отбор в ПК.
@@ -634,6 +659,10 @@ async def mathduel_answer(message: Message):
         await dao.kill(
             message.chat.id, loser[0], loser[1], loser[2], ttl=MATH_MUTE
         )
+
+    if _is_ksenia(me[1]):
+        await message.answer(KSENIA_VICTORY_TEXT)
+        return
 
     await message.answer(
         f"🏆 {_who(*winner)} первым ответил правильно: <b>{duel.answer}</b>!\n"

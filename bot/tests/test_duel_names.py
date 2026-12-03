@@ -1,0 +1,115 @@
+import unittest
+from itertools import count
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from database.duel_dao import DuelDAO
+from database.models import Activists, Base
+from database.profile_models import ActivistLink
+from handlers import command_bar, command_duel, command_kalik
+
+
+def user(user_id, username, full_name):
+    return SimpleNamespace(id=user_id, username=username, full_name=full_name, is_bot=False)
+
+
+def message(chat_id, sender, target=None, text="!дуэль"):
+    return SimpleNamespace(
+        chat=SimpleNamespace(id=chat_id, type="supergroup"),
+        from_user=sender,
+        reply_to_message=SimpleNamespace(from_user=target) if target else None,
+        text=text,
+        answer=AsyncMock(),
+        reply=AsyncMock(),
+    )
+
+
+class DuelNamesTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        self.maker = async_sessionmaker(engine, expire_on_commit=False)
+        for module in (command_duel, command_bar, command_kalik):
+            self.enterContext(patch.object(module, "async_session_maker", self.maker))
+        self.enterContext(patch.object(command_duel, "feature_on", return_value=True))
+        self.ksenia = user(101, "Kkeywest", "Ксения")
+        self.zarina = user(102, None, "Lex")
+        self.anatoly = user(103, "yanejettt", "Козьмин Анатолий")
+        async with self.maker() as session:
+            for activist_id, telegram_user, fio in (
+                (7, self.zarina, "Аюпова Зарина"),
+                (8, self.anatoly, "Анатолий Козьмин Владиславович"),
+            ):
+                session.add(Activists(id=activist_id, tg_username=telegram_user.username or "",
+                                     fio=fio, email="", studak=0, group="", phone="",
+                                     clothes_size="", someone_div="", is_active=True, ik_div=""))
+                session.add(ActivistLink(tg_id=telegram_user.id, activist_id=activist_id))
+            await session.commit()
+
+    async def test_ksenia_wins_against_all_five_in_each_direction(self):
+        opponents = (
+            user(104, "o1ezheq", "nick"),
+            user(105, None, "Бородин Никита"),
+            self.zarina,
+            user(106, None, "Дмитрий Коротков"),
+            user(107, None, "Эвелина"),
+        )
+        chats = count(-10, -1)
+        with patch.object(command_duel.random, "random", side_effect=AssertionError):
+            for opponent in opponents:
+                for sender, target in ((self.ksenia, opponent), (opponent, self.ksenia)):
+                    with self.subTest(opponent=opponent.full_name, sender=sender.id):
+                        msg = message(next(chats), sender, target)
+                        await command_duel.duel_cmd(msg)
+                        msg.answer.assert_awaited_once_with("prod. Зенищева. Победа")
+                        async with self.maker() as session:
+                            dao = DuelDAO(session)
+                            self.assertIsNotNone(await dao.is_dead(msg.chat.id, opponent.id))
+                            winners, losers = await dao.top_fighters(msg.chat.id)
+                            self.assertEqual([(row.user_id, row.duel_wins) for row in winners],
+                                             [(self.ksenia.id, 1)])
+                            self.assertEqual([(row.user_id, row.duel_losses) for row in losers],
+                                             [(opponent.id, 1)])
+
+    async def test_duel_with_other_opponent_still_draws_a_winner(self):
+        win = message(-21, self.ksenia, self.anatoly)
+        loss = message(-22, self.ksenia, self.anatoly)
+        with patch.object(command_duel.random, "random", side_effect=[0.1, 0.9]) as draw:
+            await command_duel.duel_cmd(win)
+            await command_duel.duel_cmd(loss)
+        self.assertEqual(draw.call_count, 2)
+        win.answer.assert_awaited_once_with("prod. Зенищева. Победа")
+        result = loss.answer.await_args.args[0]
+        self.assertIn(">Анатолий Козьмин</a>", result)
+        self.assertNotIn("yanejettt", result)
+
+    async def test_math_duel_win_uses_special_text(self):
+        duel = command_duel.MathDuel(chat_id=-23, challenger=(101, "Kkeywest", "Ксения"),
+                                    target=(103, "yanejettt", "Анатолий"), answer=700)
+        msg = message(-23, self.ksenia, text="700")
+        with patch.dict(command_duel.MATH, {-23: duel}):
+            await command_duel.mathduel_answer(msg)
+        msg.answer.assert_awaited_once_with("prod. Зенищева. Победа")
+
+    async def test_bar_and_kalik_use_profile_name_including_old_top_entries(self):
+        for play, top, dao_type, save in (
+            (command_bar.bar_cmd, command_bar.bartop_cmd, command_bar.BarDAO, "pour"),
+            (command_kalik.kalik_cmd, command_kalik.kaliktop_cmd, command_kalik.KalikDAO, "puff"),
+        ):
+            with self.subTest(command=play.__name__):
+                async with self.maker() as session:
+                    await getattr(dao_type(session), save)(-24, self.zarina.id, "", "Lex", 3)
+                old_top = message(-24, self.zarina)
+                await top(old_top)
+                self.assertIn("Зарина Аюпова", old_top.answer.await_args.args[0])
+
+                msg = message(-24, self.zarina)
+                with patch("random.randint", return_value=2):
+                    await play(msg)
+                result = msg.reply.await_args.args[0]
+                self.assertIn("Зарина Аюпова", result)
+                self.assertNotIn("Lex", result)
