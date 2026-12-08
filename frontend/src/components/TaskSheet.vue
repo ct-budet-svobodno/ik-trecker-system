@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import BaseIcon from './BaseIcon.vue'
 import CommentThread from './CommentThread.vue'
@@ -9,6 +9,7 @@ import { PRIORITY_META, STATUS_META } from '../constants/taskMeta'
 import { useAuthStore } from '../stores/auth'
 import { useTasksStore } from '../stores/tasks'
 import { getAvatarColor, getInitials } from '../utils/avatar'
+import { dayKey } from '../utils/dateKey'
 import { formatDueDate } from '../utils/formatDate'
 import { NEXT_STEP, STATUS_STEPS, assigneesDone, daysUntilDue, isOverdue } from '../utils/taskProgress'
 import { telegramApp } from '../utils/telegram'
@@ -143,6 +144,47 @@ async function remind() {
   } catch (err) {
     error.value = err.response?.data?.detail ?? 'Не удалось напомнить'
     telegramApp()?.HapticFeedback?.notificationOccurred('error')
+  } finally {
+    isBusy.value = false
+  }
+}
+
+const reminderTime = ref('')
+const reminderStatus = ref('')
+const reminderError = ref('')
+const savedReminderTime = computed(() => {
+  if (!props.task.scheduled_reminder_at) return ''
+  const date = new Date(props.task.scheduled_reminder_at)
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${dayKey(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+})
+
+watch([() => props.task.id, savedReminderTime], ([taskId], previous) => {
+  reminderTime.value = savedReminderTime.value
+  if (taskId !== previous?.[0]) clearReminderFeedback()
+}, { immediate: true })
+
+function clearReminderFeedback() {
+  reminderStatus.value = ''
+  reminderError.value = ''
+}
+
+async function saveReminder(cancel = false) {
+  if (isBusy.value) return
+  clearReminderFeedback()
+  const date = cancel ? null : new Date(reminderTime.value)
+  if (date && !(date.getTime() > Date.now())) {
+    reminderError.value = 'Укажите дату и время в будущем.'
+    return
+  }
+  isBusy.value = true
+  try {
+    await tasksStore.updateFields(props.task.id, { scheduled_reminder_at: date?.toISOString() ?? null })
+    reminderTime.value = savedReminderTime.value
+    reminderStatus.value = cancel ? 'Напоминание отменено.' : 'Напоминание запланировано.'
+  } catch (err) {
+    const detail = err.response?.data?.detail
+    reminderError.value = typeof detail === 'string' ? detail : 'Не удалось сохранить напоминание.'
   } finally {
     isBusy.value = false
   }
@@ -327,6 +369,33 @@ async function setStatus(status) {
           <dd>{{ createdFmt.format(new Date(task.created_at)) }}</dd>
         </div>
       </dl>
+
+      <form v-if="task.can_manage" class="remind" @submit.prevent="saveReminder()">
+        <label class="discussion__title" for="task-reminder-time">Автоматическое напоминание</label>
+        <p id="task-reminder-hint" class="discussion__hint">
+          Время на этом устройстве. Напоминание получат исполнители, которые ещё не сдали задачу.
+        </p>
+        <input
+          id="task-reminder-time"
+          v-model="reminderTime"
+          class="remind__input"
+          type="datetime-local"
+          aria-describedby="task-reminder-hint"
+          :disabled="isBusy"
+          required
+          @input="clearReminderFeedback"
+        />
+        <div class="remind__actions">
+          <button class="remind__btn" type="submit" :disabled="isBusy || reminderTime === savedReminderTime">
+            {{ savedReminderTime ? 'Перенести' : 'Запланировать' }}
+          </button>
+          <button v-if="savedReminderTime" class="sheet__close" type="button" :disabled="isBusy" @click="saveReminder(true)">
+            Отменить
+          </button>
+        </div>
+        <p v-if="reminderStatus" class="discussion__hint" role="status">{{ reminderStatus }}</p>
+        <p v-if="reminderError" class="sheet__error" role="alert">{{ reminderError }}</p>
+      </form>
 
       <section class="discussion">
         <h3 class="discussion__title">
@@ -758,12 +827,33 @@ async function setStatus(status) {
   gap: 6px;
 }
 
+.remind__input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color-scheme: dark;
+  color: var(--text);
+  font: inherit;
+}
+
+.remind__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .remind__btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
   height: var(--control-h);
+  padding-inline: var(--space-3);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent) 10%, transparent);

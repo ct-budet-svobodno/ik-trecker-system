@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.task import TaskPriority, TaskStatus
 from app.models.user import UserRole
@@ -75,6 +75,16 @@ class TaskUpdate(BaseModel):
     assignee_id: int | None = None
     assignee_ids: list[int] | None = Field(default=None, min_length=1, max_length=MAX_ASSIGNEES)
     due_date: date | None = None
+    scheduled_reminder_at: AwareDatetime | None = None
+
+    @field_validator("scheduled_reminder_at")
+    @classmethod
+    def _future_reminder(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value <= datetime.now(UTC):
+            raise ValueError("Укажите время напоминания в будущем")
+        return value.astimezone(UTC).replace(tzinfo=None)
 
     @model_validator(mode="after")
     def _dedupe(self):
@@ -106,13 +116,14 @@ class TaskOut(BaseModel):
     created_at: datetime
     # Последнее напоминание автора о поручении.
     reminded_at: datetime | None = None
+    scheduled_reminder_at: datetime | None = None
     comments_count: int = 0
     # Права смотрящего — чтобы фронт не повторял правила бэка:
     # can_manage — править и удалять, can_comment — писать в обсуждение.
     can_manage: bool = False
     can_comment: bool = False
 
-    @field_validator("reminded_at")
+    @field_validator("reminded_at", "scheduled_reminder_at")
     @classmethod
     def _utc(cls, value: datetime | None) -> datetime | None:
         # В базе — UTC без пояса; отдаём с поясом, иначе браузер прочтёт как местное.

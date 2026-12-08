@@ -1,6 +1,8 @@
+from datetime import UTC, datetime, timedelta, timezone
+
 from app.models.user import LeadershipPosition, UserRole
 from app.schemas.user import UserCreate
-from app.services import user_service
+from app.services import task_service, user_service
 from tests.conftest import TestingSessionLocal
 
 
@@ -296,6 +298,52 @@ def test_nothing_to_remind_when_all_done(client, manager_credentials):
     client.patch(f"/api/tasks/{task_id}", json={"status": "done"}, headers=_auth_headers(_login(client, manager_credentials)))
     response = client.post(f"/api/tasks/{task_id}/remind", headers=_auth_headers(chairman_token))
     assert response.status_code == 400
+
+
+def test_scheduled_reminder_for_current_unfinished_assignees(client, monkeypatch, manager_credentials):
+    sent = _capture_push(monkeypatch)
+    author = _auth_headers(_login(client, _chairman()))
+    creds, ids = _three_leaders(client, manager_credentials)
+    task_id = client.post(
+        "/api/tasks",
+        json={"title": "Отчёт", "is_private": True, "assignee_ids": ids[:2]},
+        headers=author,
+    ).json()["id"]
+    url = f"/api/tasks/{task_id}"
+    assignee = _auth_headers(_login(client, creds[0]))
+    now = datetime.now(UTC)
+    first = now + timedelta(hours=1)
+    second = now.astimezone(timezone(timedelta(hours=3))) + timedelta(hours=2)
+
+    payload = {"scheduled_reminder_at": first.isoformat()}
+    assert client.patch(url, json=payload, headers=assignee).status_code == 403
+    assert client.patch(url, json=payload, headers=author).status_code == 200
+    cancelled = client.patch(url, json={"scheduled_reminder_at": None}, headers=author)
+    assert cancelled.status_code == 200
+    assert cancelled.json()["scheduled_reminder_at"] is None
+    assert client.patch(url, json=payload, headers=author).status_code == 200
+    response = client.patch(url, json={"scheduled_reminder_at": second.isoformat()}, headers=author)
+    assert response.status_code == 200
+    assert datetime.fromisoformat(response.json()["scheduled_reminder_at"]) == second
+
+    assert client.patch(url, json={"assignee_ids": [ids[0], ids[2]]}, headers=author).status_code == 200
+    assert client.patch(url, json={"status": "in_review"}, headers=assignee).status_code == 200
+    sent.clear()
+    monkeypatch.setattr(task_service, "_utcnow", lambda: first.replace(tzinfo=None))
+    with TestingSessionLocal() as db:
+        task_service.send_due_reminders(db)
+    assert sent == []
+
+    monkeypatch.setattr(task_service, "_utcnow", lambda: second.astimezone(UTC).replace(tzinfo=None))
+    for _ in range(2):
+        with TestingSessionLocal() as db:
+            task_service.send_due_reminders(db)
+    assert sent == [
+        ([ids[2]], {"title": "Напоминание о задаче", "body": "Отчёт", "url": f"/tasks?task={task_id}"})
+    ]
+    task = next(task for task in client.get("/api/tasks", headers=author).json() if task["id"] == task_id)
+    assert task["scheduled_reminder_at"] is None
+    assert task["reminded_at"] is None
 
 
 def test_author_notified_when_assignee_submits(client, monkeypatch, manager_credentials):

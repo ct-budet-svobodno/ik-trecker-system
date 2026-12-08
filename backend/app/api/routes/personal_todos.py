@@ -20,6 +20,15 @@ from app.services.exceptions import PersonalTodoNotFoundError
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
 
+def hash_task():
+    f"""
+        Доделать фичу с шифрованием и расшифровкой персональных
+        задач в to-do исте
+        
+    """
+    ...
+
+
 @router.get("", response_model=list[PersonalTodoOut])
 def list_todos(
     day: date = Query(..., alias="date"),

@@ -1,9 +1,3 @@
-"""Демо-данные для «Редакции» (SMM-календарь): пара участников с флагом
-is_editorial и несколько постов на текущую неделю. Запускать после
-seed_demo_leadership (там назначаются руководители СМИ/Дизайна — ревьюеры):
-
-    python -m scripts.seed_demo_editorial
-"""
 import sys
 from datetime import date, timedelta
 from pathlib import Path

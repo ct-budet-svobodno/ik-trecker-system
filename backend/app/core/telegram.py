@@ -1,11 +1,3 @@
-"""Проверка initData из Telegram Mini App.
-
-Telegram подписывает данные запуска мини-аппа ключом, производным от токена бота:
-secret = HMAC_SHA256(key="WebAppData", msg=bot_token),
-hash   = HMAC_SHA256(key=secret, msg=data_check_string).
-data_check_string — все поля, кроме hash, в виде key=value, отсортированные и
-склеенные через перевод строки. См. core.telegram.org/bots/webapps.
-"""
 import hashlib
 import hmac
 import json

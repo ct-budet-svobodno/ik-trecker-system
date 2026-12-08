@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import api_router
 from app.core.config import settings
-from app.services import bot_import_service, poker_service, telegram_poll_service
+from app.services import bot_import_service, poker_service, task_service, telegram_poll_service
 from app.db.session import SessionLocal
 
 
@@ -25,18 +25,34 @@ async def _poker_clock():
         await asyncio.sleep(2)
 
 
+def _send_due_reminders():
+    with SessionLocal() as db:
+        task_service.send_due_reminders(db)
+
+
+async def _task_reminder_clock():
+    while True:
+        try:
+            await asyncio.to_thread(_send_due_reminders)
+        except Exception:
+            logging.getLogger(__name__).exception("Не удалось проверить напоминания по задачам")
+        await asyncio.sleep(15)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Анкеты из бота → аккаунты трекера: сразу и дальше по расписанию.
     bot_import_service.start_background()
     poll_delivery = asyncio.create_task(asyncio.to_thread(telegram_poll_service.recover_delivery))
     poker_clock = asyncio.create_task(_poker_clock())
+    task_reminder_clock = asyncio.create_task(_task_reminder_clock())
     try:
         yield
     finally:
         poll_delivery.cancel()
         poker_clock.cancel()
-        await asyncio.gather(poker_clock, poll_delivery, return_exceptions=True)
+        task_reminder_clock.cancel()
+        await asyncio.gather(poker_clock, poll_delivery, task_reminder_clock, return_exceptions=True)
 
 
 app = FastAPI(title="ИК Таск-трекер API", lifespan=lifespan)

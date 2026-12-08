@@ -1,6 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import delete, select, true
+from sqlalchemy import delete, select, true, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.direction import direction_heads
@@ -108,6 +108,33 @@ def update_fields(db: Session, task: Task, fields: dict) -> Task:
     return task
 
 
+def due_reminders(db: Session, now: datetime) -> list[tuple[int, datetime]]:
+    query = (
+        select(Task.id, Task.scheduled_reminder_at)
+        .where(Task.scheduled_reminder_at <= now)
+        .order_by(Task.scheduled_reminder_at, Task.id)
+        .limit(100)
+    )
+    return [(task_id, when) for task_id, when in db.execute(query)]
+
+
+def claim_reminder(db: Session, task_id: int, when: datetime) -> Task | None:
+    # Только один воркер забирает это время, не затрагивая перенос или отмену.
+    result = db.execute(
+        update(Task)
+        .where(Task.id == task_id, Task.scheduled_reminder_at == when)
+        .values(scheduled_reminder_at=None)
+    )
+    if not result.rowcount:
+        return None
+    return db.scalar(select(Task).options(selectinload(Task.assignees)).where(Task.id == task_id))
+
+
+def active_user_ids(db: Session, user_ids: list[int]) -> list[int]:
+    query = select(User.id).where(User.id.in_(user_ids), User.is_active.is_(True))
+    return list(db.scalars(query))
+
+
 def set_assignees(db: Session, task: Task, user_ids: list[int]) -> list[int]:
     """Исполнители поручения ровно user_ids: оставшиеся сохраняют свой статус,
     новые начинают с «Новой». Возвращает id добавленных (их надо уведомить)."""
@@ -119,8 +146,7 @@ def set_assignees(db: Session, task: Task, user_ids: list[int]) -> list[int]:
 
 
 def users_exist(db: Session, user_ids: list[int]) -> bool:
-    found = db.scalars(select(User.id).where(User.id.in_(user_ids), User.is_active.is_(True)))
-    return set(found) == set(user_ids)
+    return set(active_user_ids(db, user_ids)) == set(user_ids)
 
 
 def heads_direction(db: Session, user_id: int, direction_id: int | None) -> bool:

@@ -49,6 +49,7 @@ class Task(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Когда автор последний раз напоминал о поручении (UTC) — для паузы между напоминаниями.
     reminded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    scheduled_reminder_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
 
     direction: Mapped[Direction | None] = relationship(foreign_keys=[direction_id])
     assignee: Mapped[User | None] = relationship(foreign_keys=[assignee_id])

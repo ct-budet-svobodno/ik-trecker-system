@@ -1,4 +1,5 @@
 import datetime
+import logging
 
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,8 @@ EMPLOYEE_EDITABLE_FIELDS = {"status"}
 # Не чаще раза в столько минут — чтобы кнопка не превращалась в спам.
 REMIND_COOLDOWN_MINUTES = 30
 STATUS_WORDS = {TaskStatus.IN_REVIEW: "сдал(а) на проверку", TaskStatus.DONE: "выполнил(а)"}
+SUBMITTED_STATUSES = (TaskStatus.IN_REVIEW, TaskStatus.DONE)
+logger = logging.getLogger(__name__)
 
 
 def can_assign_private(user: User) -> bool:
@@ -282,13 +285,18 @@ def _utcnow() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
 
 
+def _reminder_body(task: Task) -> str:
+    if task.due_date:
+        return f"{task.title} · срок {task.due_date:%d.%m}"
+    return task.title
+
+
 def remind(db: Session, task: Task, current_user: User) -> Task:
     """Напомнить исполнителям поручения, кто ещё не сдал свою часть
     (сдавшим на проверку и сделавшим напоминать нечего)."""
     if not task.is_private or task.created_by_id != current_user.id:
         raise TaskReminderError("Напомнить о поручении может только его автор")
-    waiting = (TaskStatus.IN_REVIEW, TaskStatus.DONE)
-    targets = [a.user_id for a in task.assignees if a.status not in waiting]
+    targets = [a.user_id for a in task.assignees if a.status not in SUBMITTED_STATUSES]
     if not targets:
         raise TaskReminderError("Все исполнители уже сдали поручение")
     if task.reminded_at is not None:
@@ -296,17 +304,40 @@ def remind(db: Session, task: Task, current_user: User) -> Task:
         if wait.total_seconds() > 0:
             minutes = max(1, round(wait.total_seconds() / 60))
             raise TaskReminderError(f"Уже напомнили — снова можно через {minutes} мин")
-    body = task.title
-    if task.due_date:
-        body += f" · срок {task.due_date.strftime('%d.%m')}"
     push_service.send_to_users(
         db,
         targets,
         title=f"Напоминание от {current_user.full_name}",
-        body=body,
+        body=_reminder_body(task),
         url=task_url(task),
     )
     return task_repository.update_fields(db, task, {"reminded_at": _utcnow()})
+
+
+def send_due_reminders(db: Session) -> None:
+    for task_id, when in task_repository.due_reminders(db, _utcnow()):
+        try:
+            task = task_repository.claim_reminder(db, task_id, when)
+            if task is None:
+                db.rollback()
+                continue
+            if task.assignees:
+                targets = [a.user_id for a in task.assignees if a.status not in SUBMITTED_STATUSES]
+            elif task.assignee_id is not None and task.status not in SUBMITTED_STATUSES:
+                targets = [task.assignee_id]
+            else:
+                targets = []
+            recipients = task_repository.active_user_ids(db, targets) if targets else []
+            body, url = _reminder_body(task), task_url(task)
+            # Фиксируем захват до передачи в фоновые каналы уведомлений.
+            db.commit()
+            if recipients:
+                push_service.send_to_users(
+                    db, recipients, title="Напоминание о задаче", body=body, url=url
+                )
+        except Exception:
+            db.rollback()
+            logger.exception("Не удалось обработать напоминание по задаче %s", task_id)
 
 
 def delete_task(db: Session, task: Task, current_user: User) -> None:
