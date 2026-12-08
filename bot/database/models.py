@@ -1,6 +1,6 @@
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import Boolean, Integer, String, DateTime
-from datetime import datetime
+from sqlalchemy import BigInteger, Boolean, Date, Integer, String, DateTime
+from datetime import date, datetime
 
 
 class Base(DeclarativeBase):
@@ -23,6 +23,15 @@ class Activists(Base):
     birthday: Mapped[DateTime | None] = mapped_column(DateTime, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean)
     ik_div: Mapped[str] = mapped_column(String)
+
+
+class BirthdayNotice(Base):
+    __tablename__ = "birthday_notices"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # NULL после успешной отправки или окончательного отказа Telegram на этот день.
+    retry_after: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class Mafia(Base):

@@ -40,6 +40,7 @@ from database.engine import init_db, close_db
 from database.feature_dao import ensure_defaults
 from utils.duel_scheduler import duel_worker
 from utils.remind_worker import remind_worker
+from utils.birthday_notices import birthday_notice_worker
 # ДР: from utils.birthday import birthday_worker
 
 load_dotenv()
@@ -107,6 +108,7 @@ async def main():
     duel_task = asyncio.create_task(duel_worker(bot))
     remind_task = asyncio.create_task(remind_worker(bot))
     quotes_task = asyncio.create_task(quote_worker(bot))
+    birthday_notice_task = asyncio.create_task(birthday_notice_worker(bot))
     # ДР: поздравления с днём рождения. Как включить — см. utils/birthday.py
     # ДР: birthday_task = asyncio.create_task(birthday_worker(bot))
     try:
@@ -117,7 +119,8 @@ async def main():
         duel_task.cancel()
         remind_task.cancel()
         quotes_task.cancel()
-        await asyncio.gather(duel_task, remind_task, quotes_task, return_exceptions=True)
+        birthday_notice_task.cancel()
+        await asyncio.gather(duel_task, remind_task, quotes_task, birthday_notice_task, return_exceptions=True)
         # ДР: birthday_task.cancel()
         await flush_stats()  # дописать счётчики, что не успели уйти в базу
         await close_db()
