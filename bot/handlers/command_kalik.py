@@ -1,10 +1,10 @@
 """!калик и !топ курильщиков — в личке и во флуде.
 
-Каждый вызов !калик — случайные 1–10 затяжек. Текст: «Фамилия Имя сделал
+Каждый вызов !калик — случайные 1–10 затяжек. Текст: «Имя Фамилия сделал
 N затяжек». Как только сумма чата добивает 50 — перезарядка: счётчики
 в ноль и час тишины, а вызов отвечает «Михаил забивает кальян и греет
 угли, таки подождите». Все 50 в одно лицо — соло-бан: тот ждёт 2 часа,
-«Фамилия Имя всё выкурил весь кальян, следующая порция без тебя».
+«Имя Фамилия всё выкурил весь кальян, следующая порция без тебя».
 Через час (два для соло) можно снова. Топ — общий по всем чатам.
 """
 import html
@@ -39,22 +39,18 @@ class Exact(BaseFilter):
         return bool(message.text) and message.text.strip().casefold() == self.cmd
 
 
-def _name(user) -> str:
-    """«Фамилия Имя»."""
-    fio = f"{user.last_name or ''} {user.first_name or ''}".strip()
-    return html.escape(fio or user.full_name)
-
-
 @kalik_router.message(Exact("!калик"))
 async def kalik_cmd(message: Message):
     now = msk_now()
     uid = message.from_user.id
-    name = _name(message.from_user)
+    username = (message.from_user.username or "").lstrip("@")
     async with async_session_maker() as session:
         dao = KalikDAO(session)
+        display = await display_name(session, uid, username, message.from_user.full_name)
+        name = html.escape(display)
         banned = await dao.ban_until(message.chat.id, uid)
         if banned is not None and banned > now:
-            await message.reply(f"🚬 {name} {SOLO_TEXT} 💨")
+            await message.reply(f"🚬 {name} {SOLO_TEXT} 💨", parse_mode="HTML")
             return
         until = await dao.cooldown_until(message.chat.id)
         if until is not None:
@@ -63,9 +59,6 @@ async def kalik_cmd(message: Message):
                 return
             await dao.reset(message.chat.id)
         hit = random.randint(1, 10)
-        username = (message.from_user.username or "").lstrip("@")
-        display = await display_name(session, uid, username,
-                                     message.from_user.full_name)
         personal, total = await dao.puff(
             message.chat.id, uid, username, display, hit,
         )
@@ -75,7 +68,7 @@ async def kalik_cmd(message: Message):
             await dao.set_cooldown(message.chat.id, now + COOLDOWN)
             if solo:
                 await dao.set_ban(message.chat.id, uid, now + SOLO_BAN)
-                await message.reply(f"🚬 {name} {SOLO_TEXT} 💨")
+                await message.reply(f"🚬 {name} {SOLO_TEXT} 💨", parse_mode="HTML")
             else:
                 await message.reply(f"🚬 {RELOAD_TEXT} 💨")
             return
@@ -90,15 +83,16 @@ async def kalik_cmd(message: Message):
 
 @kalik_router.message(Exact("!топ курильщиков"))
 async def kaliktop_cmd(message: Message):
+    lines = ["🚬 <b>Топ курильщиков</b>", DIVIDER]
     async with async_session_maker() as session:
         top = await KalikDAO(session).top()
+        for i, row in enumerate(top, 1):
+            display = await display_name(session, row.user_id, row.username, row.display)
+            name = html.escape(display)
+            lines.append(
+                f"{i}. {name} — {row.total} "
+                f"{plural(row.total, 'затяжка', 'затяжки', 'затяжек')} 💨")
     if not top:
         await message.reply("Пока никто не затягивался. Начни с !калик 💨")
         return
-    lines = ["🚬 <b>Топ курильщиков</b>", DIVIDER]
-    for i, row in enumerate(top, 1):
-        name = html.escape(row.display or "без имени")
-        lines.append(
-            f"{i}. {name} — {row.total} "
-            f"{plural(row.total, 'затяжка', 'затяжки', 'затяжек')} 💨")
     await message.answer("\n".join(lines), parse_mode="HTML")

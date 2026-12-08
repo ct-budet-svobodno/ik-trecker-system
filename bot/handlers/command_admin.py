@@ -15,6 +15,7 @@ import html
 import io
 import logging
 import os
+import re
 from datetime import datetime
 
 from aiogram import Bot, F, Router
@@ -23,7 +24,7 @@ from aiogram.filters import BaseFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+    BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User,
 )
 
 from database.admin_dao import AdminDAO, PendingDAO, RosterDAO
@@ -54,6 +55,11 @@ def owner_id() -> int | None:
     except ValueError:
         logger.error("OWNER_ID должен быть числом, а не %r", raw)
         return None
+
+
+def can_post_to_flood(user: User | None) -> bool:
+    return bool(user and not user.is_bot and user.id == owner_id()
+                and (user.username or "").casefold() == "lerow_play")
 
 
 async def is_admin(tg_id: int) -> bool:
@@ -135,6 +141,35 @@ def _is_panel_cmd(message: Message) -> bool:
 
 
 # ─────────────────────────── вход ───────────────────────────
+
+@admin_router.message(F.chat.type == "private", F.text.regexp(r"^\s*!чат(?:\s|$)", flags=re.IGNORECASE))
+async def post_to_flood(message: Message):
+    if not can_post_to_flood(message.from_user) or message.forward_origin:
+        return
+
+    parts = message.text.split(maxsplit=1)
+    text = parts[1].strip() if len(parts) == 2 else ""
+    if not text:
+        await message.answer("Напиши !чат и текст сообщения.")
+        return
+
+    # Приглашения в игры уже направляются во флуд ИК.
+    target = os.getenv("FLOOD_CHAT_ID", "").strip() or os.getenv("TELEGRAM_GAMES_CHAT_ID", "").strip()
+    try:
+        chat_id = int(target)
+    except ValueError:
+        chat_id = 0
+    if chat_id >= 0:
+        await message.answer("Укажи ID группы флуда ИК в FLOOD_CHAT_ID.")
+        return
+
+    try:
+        await message.bot.send_message(chat_id, text, parse_mode=None)
+    except TelegramAPIError:
+        await message.answer("Telegram не подтвердил отправку. Проверь флуд перед повтором.")
+        return
+    await message.answer("Отправлено во флуд ИК.")
+
 
 @admin_router.message(F.chat.type == "private", F.text.lower().in_({"!id", "/id", "!мойid"}))
 async def my_id(message: Message):
