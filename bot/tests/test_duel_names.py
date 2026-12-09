@@ -8,8 +8,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from database.duel_dao import DuelDAO
 from database.models import Activists, Base
 from database.profile_models import ActivistLink
+from database.stats_dao import StatsDAO
 from handlers import command_admin, command_bar, command_duel, command_kalik
 from utils import duel_scheduler
+from utils.helpers import msk_now
 
 
 VICTORY_HTML = "<b><u>F&amp;U prod. Зенищева. Победа</u></b>"
@@ -24,6 +26,7 @@ def message(chat_id, sender, target=None, text="!дуэль"):
         chat=SimpleNamespace(id=chat_id, type="supergroup"),
         from_user=sender,
         reply_to_message=SimpleNamespace(from_user=target) if target else None,
+        bot=None,
         text=text,
         answer=AsyncMock(),
         reply=AsyncMock(),
@@ -96,8 +99,33 @@ class DuelNamesTests(unittest.IsolatedAsyncioTestCase):
             parse_mode="HTML",
         )
         result = loss.answer.await_args.args[0]
-        self.assertIn(">Анатолий Козьмин</a>", result)
-        self.assertNotIn("yanejettt", result)
+        self.assertTrue(result.endswith("Наслаждайся победой @yanejettt"))
+
+    async def test_duel_with_bot_only_sends_rejection(self):
+        bot_user = user(104, "IK_FLOOD_BOT", "Флуд ИК")
+        bot_user.is_bot = True
+        async with self.maker() as session:
+            await StatsDAO(session).bump({}, {
+                bot_user.id: ("old_flood_bot", bot_user.full_name, msk_now()),
+            })
+
+        calls = (
+            (command_duel.duel_cmd, message(-31, self.zarina, bot_user)),
+            (command_duel.duel_cmd, message(-32, self.zarina, text="!дуэль @ik_Flood_bot")),
+            (command_duel.duel_cmd, message(-33, self.zarina, text="!дуэль @old_flood_bot")),
+            (command_duel.mathduel_cmd, message(-34, self.zarina, text="!матдуэль @ik_flood_bot")),
+        )
+        for handler, msg in calls:
+            with self.subTest(chat=msg.chat.id):
+                msg.bot = SimpleNamespace(id=bot_user.id, me=AsyncMock(return_value=bot_user))
+                await handler(msg)
+                msg.answer.assert_awaited_once_with("Тишь-тишь, молодёжь")
+                msg.reply.assert_not_awaited()
+                self.assertNotIn(msg.chat.id, command_duel.MATH)
+                async with self.maker() as session:
+                    dao = DuelDAO(session)
+                    self.assertEqual(await dao.list_dead(msg.chat.id), [])
+                    self.assertEqual(await dao.top_fighters(msg.chat.id), ([], []))
 
     async def test_math_duel_win_uses_special_text(self):
         duel = command_duel.MathDuel(chat_id=-23, challenger=(101, "Kkeywest", "Ксения"),

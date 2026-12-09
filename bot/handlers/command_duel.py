@@ -71,6 +71,7 @@ SHALNAYA_COOLDOWN_SECONDS = 15 * 60
 _last_shalnaya: dict[int, float] = {}
 
 GROUP_ONLY = "Эта команда для группового чата — дуэли во флуде 🙂"
+BOT_DUEL_TEXT = "Тишь-тишь, молодёжь"
 
 
 class FirstWord(BaseFilter):
@@ -99,11 +100,10 @@ class FirstWords(BaseFilter):
         return any(text == cmd or text.startswith(cmd + " ") for cmd in self.commands)
 
 
-def _who(user_id: int, username: str | None, display: str | None,
-         *, prefer_name: bool = False) -> str:
+def _who(user_id: int, username: str | None, display: str | None) -> str:
     """Показать @тег или имя со ссылкой на профиль."""
     tag = (username or "").strip().lstrip("@")
-    if tag and not prefer_name:
+    if tag:
         return f"@{tag}"
     name = html.escape((display or "").strip() or "боец")
     return f'<a href="tg://user?id={user_id}">{name}</a>'
@@ -153,17 +153,29 @@ def _is_ksenia_opponent(user_id: int, username: str, display: str) -> bool:
 async def _resolve_target(message: Message) -> tuple[int, str, str] | None:
     """Кого вызывают: автор сообщения-ответа → @тег из счётчика писавших.
     None — никого не нашли."""
+    bot = message.bot
     reply = message.reply_to_message
-    if reply and reply.from_user and not reply.from_user.is_bot:
-        return _me(reply.from_user)
+    if reply and reply.from_user:
+        if bot is not None and reply.from_user.id == bot.id:
+            await message.answer(BOT_DUEL_TEXT)
+            return None
+        if not reply.from_user.is_bot:
+            return _me(reply.from_user)
 
     raw = message.text.strip().split(maxsplit=1)
-    if len(raw) > 1 and raw[1].strip():
+    if len(raw) > 1:
+        tag = raw[1].lstrip("@")
+        if bot is not None and tag.casefold() == ((await bot.me()).username or "").casefold():
+            await message.answer(BOT_DUEL_TEXT)
+            return None
         async with async_session_maker() as session:
-            found = await StatsDAO(session).user_by_username(raw[1].strip())
+            found = await StatsDAO(session).user_by_username(tag)
         if found is not None:
+            if bot is not None and found.user_id == bot.id:
+                await message.answer(BOT_DUEL_TEXT)
+                return None
             return found.user_id, found.username or "", found.full_name or ""
-        clean = html.escape(raw[1].strip().lstrip("@"))
+        clean = html.escape(tag)
         await message.reply(
             f"Не нашёл «{clean}» среди тех, кто писал в чат при мне. "
             "Пусть напишет что-нибудь — или ответь <code>!дуэль</code> "
@@ -263,7 +275,7 @@ async def duel_cmd(message: Message):
         return
 
     await message.answer(
-        f"{death} Наслаждайся победой {_who(*winner, prefer_name=True)}",
+        f"{death} Наслаждайся победой {_who(*winner)}",
         parse_mode="HTML",
     )
     # Олег вызывает Анатолия: кроме результата дуэли — пара про отбор в ПК.
@@ -584,12 +596,11 @@ async def mathduel_cmd(message: Message):
         await message.reply(GROUP_ONLY)
         return
 
-    if MATH.get(message.chat.id) is not None:
-        await message.reply("Матдуэль уже идёт — отвечайте! Кто первый, тот и прав.")
-        return
-
     target = await _resolve_target(message)
     if target is None:
+        return
+    if MATH.get(message.chat.id) is not None:
+        await message.reply("Матдуэль уже идёт — отвечайте! Кто первый, тот и прав.")
         return
     target_id, target_tag, target_name = target
     me_id, me_tag, me_name = _me(message.from_user)
