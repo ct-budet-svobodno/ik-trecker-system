@@ -25,8 +25,11 @@ async def init_db():
         await conn.exec_driver_sql("BEGIN IMMEDIATE")
         await conn.run_sync(Base.metadata.create_all)
         columns = await conn.exec_driver_sql("PRAGMA table_info(activists)")
-        if "faculty" not in {row[1] for row in columns}:
+        names = {row[1] for row in columns}
+        if "faculty" not in names:
             await conn.exec_driver_sql("ALTER TABLE activists ADD COLUMN faculty VARCHAR(16)")
+        if "education" not in names:
+            await conn.exec_driver_sql("ALTER TABLE activists ADD COLUMN education JSON")
 
 
 async def close_db():

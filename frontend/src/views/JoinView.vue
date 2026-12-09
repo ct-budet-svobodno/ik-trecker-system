@@ -29,8 +29,15 @@ const options = ref({ directions: [], faculties: [], clothes_sizes: [] })
 const fullName = ref('')
 const birthday = ref('')
 const directionId = ref('')
-const faculty = ref('')
-const studyGroup = ref('')
+const degrees = [
+  { key: 'bachelor', label: 'Бакалавриат' },
+  { key: 'master', label: 'Магистратура' },
+]
+const education = ref({
+  bachelor: { faculty: '', status: 'studying', group: '', year: '' },
+  master: { faculty: '', status: 'studying', group: '', year: '' },
+})
+const currentYear = new Date().getFullYear()
 const phone = ref('')
 const email = ref('')
 const clothesSize = ref('')
@@ -100,8 +107,12 @@ const CHECKS = [
   ['j-birthday', 'день рождения', () => !!birthday.value],
   ['j-size', 'размер одежды', () => !!clothesSize.value],
   ['j-direction', 'направление', () => !!directionId.value],
-  ['j-faculty', 'факультет', () => !!faculty.value],
-  ['j-group', 'учебную группу', () => !!studyGroup.value.trim()],
+  ['j-bachelor-faculty', 'факультет хотя бы для одной ступени', () =>
+    degrees.some(({ key }) => !!education.value[key].faculty)],
+  ...degrees.map(({ key, label }) => [`j-${key}-year`, `корректный год (${label.toLowerCase()})`, () => {
+    const { faculty, year } = education.value[key]
+    return !faculty || !year || (Number.isInteger(year) && year >= 1900 && year <= currentYear)
+  }]),
   ['j-phone', 'телефон', () => phone.value.replace(/\D/g, '').length >= 10],
   ['j-email', 'почту', () => /^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(email.value.trim())],
   ['photo0', 'первое фото', () => !!photos.value[0]],
@@ -136,8 +147,11 @@ async function submit() {
   form.append('full_name', fullName.value)
   form.append('birthday', birthday.value)
   if (directionId.value) form.append('direction_id', directionId.value)
-  form.append('faculty', faculty.value)
-  form.append('study_group', studyGroup.value)
+  const history = Object.fromEntries(degrees.flatMap(({ key }) => {
+    const record = education.value[key]
+    return record.faculty ? [[key, { ...record, year: record.year || null }]] : []
+  }))
+  form.append('education', JSON.stringify(history))
   form.append('phone', phone.value)
   form.append('email', email.value)
   form.append('clothes_size', clothesSize.value)
@@ -242,14 +256,36 @@ async function checkAgain() {
           <option v-for="d in options.directions" :key="d.id" :value="d.id">{{ d.name }}</option>
         </select>
 
-        <label for="j-faculty">Факультет</label>
-        <select id="j-faculty" v-model="faculty" :class="{ 'join-invalid': isInvalid('j-faculty') }" :aria-invalid="isInvalid('j-faculty')" @change="touched('j-faculty')" required>
-          <option value="" disabled>Выберите факультет</option>
-          <option v-for="code in options.faculties" :key="code" :value="code">{{ code }}</option>
-        </select>
-
-        <label for="j-group">Учебная группа</label>
-        <input id="j-group" v-model="studyGroup" :class="{ 'join-invalid': isInvalid('j-group') }" @input="touched('j-group')" required maxlength="64" placeholder="НБ23-1 или магистратура 2025, ПИ25-1" />
+        <p id="j-education-hint" class="join-study-hint">Укажите хотя бы одну ступень, на которой учились или учитесь в Финуниверситете.</p>
+        <fieldset v-for="{ key, label } in degrees" :key="key" class="join-study" aria-describedby="j-education-hint">
+          <legend>{{ label }}</legend>
+          <label :for="`j-${key}-faculty`">Факультет</label>
+          <select :id="`j-${key}-faculty`" v-model="education[key].faculty"
+            :class="{ 'join-invalid': isInvalid(`j-${key}-faculty`) }" :aria-invalid="isInvalid(`j-${key}-faculty`)"
+            @change="touched('j-bachelor-faculty')">
+            <option value="">—</option>
+            <option v-for="code in options.faculties" :key="code" :value="code">{{ code }}</option>
+          </select>
+          <template v-if="education[key].faculty">
+            <label :for="`j-${key}-status`">Статус</label>
+            <select :id="`j-${key}-status`" v-model="education[key].status" @change="education[key].year = ''; touched(`j-${key}-year`)">
+              <option value="studying">Учусь</option>
+              <option value="graduated">Выпуск</option>
+            </select>
+            <div class="join-row">
+              <div class="join-field">
+                <label :for="`j-${key}-year`">{{ education[key].status === 'graduated' ? 'Год выпуска' : 'Год набора' }}</label>
+                <input :id="`j-${key}-year`" v-model.number="education[key].year" type="number" inputmode="numeric"
+                  min="1900" :max="currentYear" :class="{ 'join-invalid': isInvalid(`j-${key}-year`) }"
+                  :aria-invalid="isInvalid(`j-${key}-year`)" @input="touched(`j-${key}-year`)" />
+              </div>
+              <div class="join-field">
+                <label :for="`j-${key}-group`">Группа</label>
+                <input :id="`j-${key}-group`" v-model="education[key].group" maxlength="64" />
+              </div>
+            </div>
+          </template>
+        </fieldset>
 
         <label for="j-phone">Телефон</label>
         <input id="j-phone" v-model="phone" :class="{ 'join-invalid': isInvalid('j-phone') }" @input="touched('j-phone')" type="tel" required maxlength="32" autocomplete="tel" />
@@ -363,6 +399,26 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.join-study-hint {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.join-study {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.join-study legend {
+  padding-inline: 4px;
+  font-weight: 600;
 }
 
 .join-form label,

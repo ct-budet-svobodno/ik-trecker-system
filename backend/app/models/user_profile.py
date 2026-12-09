@@ -1,6 +1,6 @@
 import datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, String, func
+from sqlalchemy import Date, DateTime, ForeignKey, JSON, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -19,6 +19,7 @@ class UserProfile(Base):
     birthday: Mapped[datetime.date] = mapped_column(Date, nullable=False)
     direction_id: Mapped[int | None] = mapped_column(ForeignKey("directions.id", ondelete="SET NULL"), nullable=True)
     faculty: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    education: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     study_group: Mapped[str] = mapped_column(String(64), nullable=False)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
     email: Mapped[str] = mapped_column(String(120), nullable=False)

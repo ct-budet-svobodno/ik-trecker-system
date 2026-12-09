@@ -66,6 +66,7 @@ class UserProfileOut(BaseModel):
     direction_id: int | None
     direction_name: str | None = None
     faculty: str | None = None
+    education: dict | None = None
     study_group: str
     phone: str
     email: str

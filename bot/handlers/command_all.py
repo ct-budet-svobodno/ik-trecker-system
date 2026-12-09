@@ -21,11 +21,11 @@ from database.profile_models import ActivistLink
 from database.stats_dao import StatsDAO
 from handlers.command_admin import owner_id
 from middlewares.message_counter import flush_stats
-from utils.faculties import FACULTIES, FACULTY_ALIASES, faculty_for_group
+from utils.faculties import FACULTIES, FACULTY_ALIASES
 from utils.format import DIVIDER
 from utils.helpers import first_last, moscow_today
 from utils.stats import build_names, plural
-from utils.study_groups import PROGRAMS, academic_stage, stage_label
+from utils.study_groups import DEGREES, PROGRAMS, legacy_education, stage_label, study_description, study_records
 
 all_router = Router()
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ _COMMAND = re.compile(
     re.IGNORECASE,
 )
 _FACULTY_COURSE = re.compile(r"^!?(бак|мага|выпуск)(?=\s|$)", re.IGNORECASE)
+_ALUMNI_DEGREE = re.compile(r"^!?(бак|мага)(?=\s|$)", re.IGNORECASE)
 _NUMBER = re.compile(r"^([0-9]+)(?=\s|$)")
 
 # Подтверждённые Telegram-теги руководителей. Владелец проверяется по OWNER_ID.
@@ -79,6 +80,10 @@ class MentionCommand(BaseFilter):
                 stage = course[1].casefold()
                 remaining = remaining[course.end():].lstrip()
 
+        degree = None
+        if stage == "выпуск" and (match_degree := _ALUMNI_DEGREE.match(remaining)):
+            degree = match_degree[1].casefold()
+            remaining = remaining[match_degree.end():].lstrip()
         number = 4 if command == "бак 4" else None
         if stage and command != "бак 4":
             value = _NUMBER.match(remaining)
@@ -88,7 +93,8 @@ class MentionCommand(BaseFilter):
             if value and (limit or re.fullmatch(r"20\d{2}", value[1])):
                 number = int(value[1])
                 remaining = remaining[value.end():].lstrip()
-        return {"faculty": faculty, "stage": stage, "number": number, "announcement": remaining}
+        return {"faculty": faculty, "stage": stage, "degree": degree,
+                "number": number, "announcement": remaining}
 
 
 def _tag(username: str | None) -> str:
@@ -131,20 +137,21 @@ class RosterRow:
     stage: str
     group: str
     mentions: list[str]
+    studies: tuple[str, str]
 
 
-async def _roster_rows(session, activists, faculty, stage, number, today) -> list[RosterRow]:
+async def _roster_rows(session, activists, faculty, stage, number, degree, today) -> tuple[list[RosterRow], int]:
     students = []
     for student in activists:
-        student_faculty = student.faculty or faculty_for_group(student.group)
-        if faculty and student_faculty != faculty:
-            continue
-        program, year = academic_stage(student.group, today)
-        if stage and (program != stage or number is not None and year != number):
-            continue
-        students.append((student, student_faculty or "Факультет не указан", program, year))
+        records = [record for record in study_records(student.education, student.faculty, student.group, today)
+                   if (not faculty or record.faculty == faculty)
+                   and (not stage or record.stage == stage)
+                   and (number is None or record.number == number)
+                   and (not degree or record.degree == degree)]
+        if records:
+            students.append((student, records))
     if not students:
-        return []
+        return [], 0
 
     links = (await session.scalars(
         select(ActivistLink)
@@ -159,7 +166,7 @@ async def _roster_rows(session, activists, faculty, stage, number, today) -> lis
     entries = []
     covered_tags, covered_ids = set(), set()
     # Сначала анкеты с ID, чтобы дубликат из импорта не заменил ссылку по ID обычным @тегом.
-    for student, student_faculty, program, year in sorted(
+    for student, records in sorted(
         students, key=lambda entry: (entry[0].id not in accounts, entry[0].id)
     ):
         account = accounts.get(student.id)
@@ -176,18 +183,31 @@ async def _roster_rows(session, activists, faculty, stage, number, today) -> lis
             mention = _link(account.tg_id, name)
         else:
             mention = f"@{html.escape(tag)}"
-        group = " ".join(student.group.split())[:100] or "Группа не указана"
-        entries.append((student_faculty, program, year, group, mention))
+        name_without_tag = html.escape((first_last(student.fio) or tag or "активист")[:80])
+        history = student.education
+        if history is None:
+            history = legacy_education(student.faculty, student.group, today)
+        studies = tuple(study_description(history.get(key))[:130] for key in DEGREES)
+        for record in records:
+            group = " ".join(record.group.split())[:100] or "Группа не указана"
+            entries.append((record, group, studies, student.id, mention, name_without_tag))
 
     entries.sort(key=lambda entry: (
-        entry[0] not in FACULTIES, entry[0], not entry[1], entry[1], entry[2] is None,
-        -(entry[2] or 0) if entry[1] == "выпуск" else entry[2] or 0, entry[3].casefold(),
+        entry[0].faculty not in FACULTIES, entry[0].faculty or "", not entry[0].stage, entry[0].stage,
+        entry[0].number is None, -(entry[0].number or 0) if entry[0].stage == "выпуск" else entry[0].number or 0,
+        entry[0].degree, entry[1].casefold(),
     ))
     rows = defaultdict(list)
-    for student_faculty, program, year, group, mention in entries:
-        rows[student_faculty, program, year, group].append(mention)
-    return [RosterRow(f, stage_label(p, y), g, rows[f, p, y, g])
-            for f, p, y, g in rows]
+    mentioned = set()
+    for record, group, studies, student_id, mention, name in entries:
+        faculty_name = record.faculty or "Факультет не указан"
+        label = stage_label(record.stage, record.number, record.degree)
+        rows[faculty_name, label, group, studies if faculty else ("", "")].append(
+            name if student_id in mentioned else mention
+        )
+        mentioned.add(student_id)
+    return [RosterRow(f, label, group, names, studies)
+            for (f, label, group, studies), names in rows.items()], len(mentioned)
 
 
 def _roster_pages(rows: list[RosterRow]):
@@ -197,10 +217,11 @@ def _roster_pages(rows: list[RosterRow]):
         for start in range(0, len(row.mentions), 8):
             mentions = row.mentions[start:start + 8]
             row_size = sum(len(tag) for tag in mentions) + len(html.escape(row.group)) + 150
+            row_size += sum(len(html.escape(study)) for study in row.studies)
             if page and size + row_size > 3100:
                 yield page
                 page, size = [], 0
-            page.append(RosterRow(row.faculty, row.stage, row.group, mentions))
+            page.append(RosterRow(row.faculty, row.stage, row.group, mentions, row.studies))
             size += row_size
     if page:
         yield page
@@ -220,6 +241,9 @@ def _roster_text(header: str, rows: list[RosterRow], show_faculties: bool) -> st
             lines.append(f"<b>{html.escape(row.stage)}</b>")
             previous_stage = row.stage
         lines.append(f"<i>{html.escape(row.group)}</i> · {' '.join(row.mentions)}")
+        if not show_faculties and any(row.studies):
+            bachelor, master = (html.escape(value or "—") for value in row.studies)
+            lines.append(f"<i>Бакалавриат</i> · {bachelor}\n<i>Магистратура</i> · {master}")
     return "\n".join(lines)
 
 
@@ -230,6 +254,7 @@ async def _send_roster(message: Message, header: str, rows: list[RosterRow], fac
             rich_header = header.replace("\n", "<br>")
             table_rows = "".join(
                 f"<tr><td>{html.escape(row.stage)}</td><td>{html.escape(row.group)}</td>"
+                f"<td>{html.escape(row.studies[0] or '—')}</td><td>{html.escape(row.studies[1] or '—')}</td>"
                 f"<td>{' '.join(row.mentions)}</td></tr>" for row in page
             )
             try:
@@ -238,7 +263,8 @@ async def _send_roster(message: Message, header: str, rows: list[RosterRow], fac
                     message_thread_id=message.message_thread_id if message.is_topic_message else None,
                     rich_message=InputRichMessage(html=(
                         f"<p>{rich_header}</p>"
-                        "<table bordered compact><tr><th>Курс / выпуск</th><th>Группа</th><th>Актив</th></tr>"
+                        "<table bordered compact><tr><th>Курс / выпуск</th><th>Группа</th>"
+                        "<th>Бакалавриат</th><th>Магистратура</th><th>Актив</th></tr>"
                         f"{table_rows}</table>"
                     )),
                 )
@@ -252,7 +278,8 @@ async def _send_roster(message: Message, header: str, rows: list[RosterRow], fac
 
 @all_router.message(MentionCommand())
 async def all_cmd(message: Message, faculty: str | None = None, stage: str | None = None,
-                  number: int | None = None, announcement: str = "", error: str | None = None):
+                  number: int | None = None, degree: str | None = None,
+                  announcement: str = "", error: str | None = None):
     if message.chat.type not in ("group", "supergroup"):
         await message.reply(GROUP_ONLY)
         return
@@ -269,8 +296,7 @@ async def all_cmd(message: Message, faculty: str | None = None, stage: str | Non
             await flush_stats()
         activists = (await session.scalars(select(Activists).where(Activists.is_active.is_(True)))).all()
         if scoped:
-            rows = await _roster_rows(session, activists, faculty, stage, number, moscow_today())
-            total = sum(len(row.mentions) for row in rows)
+            rows, total = await _roster_rows(session, activists, faculty, stage, number, degree, moscow_today())
         else:
             mentions = await _all_mentions(session, message.chat.id, activists)
             total = len(mentions)
@@ -294,9 +320,9 @@ async def all_cmd(message: Message, faculty: str | None = None, stage: str | Non
     _last_call[message.chat.id] = now
 
     if scoped:
-        course = stage_label(stage, number) if stage else ""
+        course = stage_label(stage, number, degree or "") if stage else ""
         if stage == "выпуск" and number is None:
-            course = "Выпускники"
+            course = f"Выпускники · {PROGRAMS[degree][0].lower()}" if degree else "Выпускники"
         title = " · ".join(filter(None, (faculty, course)))
         header = f"📣 <b>{html.escape(title)}</b>"
         if announcement:

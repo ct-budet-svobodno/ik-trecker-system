@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -73,6 +74,40 @@ def test_approved_profile_appears_in_bot(client, admin_credentials, bot_db, dire
     assert _rows(bot_db, "SELECT faculty FROM activists") == [("НАБ",)]
     assert _rows(bot_db, "SELECT tg_id, activist_id FROM activist_links") == [(TG_USER["id"], aid)]
     assert _rows(bot_db, "SELECT slot, file_id FROM activist_photos ORDER BY slot") == [(1, "FILE_A"), (2, "FILE_B")]
+
+
+def test_approval_preserves_bachelor_and_master_in_old_bot_database(client, admin_credentials, bot_db):
+    history = {
+        "bachelor": {"faculty": "ФИТИАБД", "status": "graduated", "year": 2025, "group": "ПИ21-1"},
+        "master": {"faculty": "НАБ", "status": "studying", "year": 2025, "group": "НБ25-1"},
+    }
+    assert _register(client, education=json.dumps(history), study_group="").status_code == 201
+    admin = _auth_headers(_login(client, admin_credentials))
+    registration = client.get("/api/users/registrations", headers=admin).json()[0]
+    assert registration["profile"]["education"] == history
+    _approve(client, admin_credentials)
+    faculty, group, saved = _rows(bot_db, 'SELECT faculty, "group", education FROM activists')[0]
+    assert (faculty, group, json.loads(saved)) == ("НАБ", "НБ25-1", history)
+
+
+def test_registration_can_skip_master_and_graduate_without_a_group_or_year(client, bot_db):
+    history = {"bachelor": {"faculty": "ФИТИАБД", "status": "graduated"}}
+    assert _register(client, education=json.dumps(history), study_group="").status_code == 201
+
+
+def test_approval_keeps_legacy_alumnus_when_only_current_master_is_entered(client, admin_credentials, bot_db):
+    with sqlite3.connect(bot_db) as conn:
+        conn.execute("ALTER TABLE activists ADD COLUMN faculty VARCHAR(16)")
+        conn.execute(
+            'INSERT INTO activists (tg_username, fio, email, studak, "group", phone, clothes_size, '
+            'someone_div, is_active, ik_div, faculty) VALUES (?, ?, ?, 0, ?, ?, ?, ?, 1, ?, ?)',
+            (TG_USER["username"], "Петров Пётр", "", "выпуск 2025", "", "", "", "", "ФИТИАБД"),
+        )
+    history = {"master": {"faculty": "НАБ", "status": "studying", "year": 2025, "group": "НБ25-1"}}
+    assert _register(client, education=json.dumps(history)).status_code == 201
+    _approve(client, admin_credentials)
+    faculty, group, saved = _rows(bot_db, 'SELECT faculty, "group", education FROM activists')[0]
+    assert (faculty, group, json.loads(saved)) == ("ФИТИАБД", "выпуск 2025", history)
 
 
 def test_existing_activist_found_by_tag_is_updated(client, admin_credentials, bot_db):

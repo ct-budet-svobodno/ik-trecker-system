@@ -17,7 +17,7 @@ from utils.helpers import MSK
 # Поля, которые человек заполняет сам. Остальные колонки Activists
 # (studak, is_active) анкета не трогает или ставит по умолчанию.
 EDITABLE = (
-    "fio", "birthday", "ik_div", "faculty", "group", "phone", "email", "clothes_size", "someone_div",
+    "fio", "birthday", "ik_div", "faculty", "education", "group", "phone", "email", "clothes_size", "someone_div",
     "is_active",
 )
 

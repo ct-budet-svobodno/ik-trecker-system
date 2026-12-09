@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Token(BaseModel):
@@ -40,3 +42,19 @@ class RegistrationOptions(BaseModel):
     directions: list[RegistrationDirection]
     faculties: list[str]
     clothes_sizes: list[str]
+
+
+class StudyDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    faculty: str = Field(min_length=1, max_length=16)
+    status: Literal["studying", "graduated"]
+    group: str = Field(default="", max_length=64)
+    year: int | None = Field(default=None, ge=1900, le=2099)
+
+
+class StudyHistory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bachelor: StudyDetails | None = None
+    master: StudyDetails | None = None

@@ -19,6 +19,7 @@ import secrets
 import time
 from pathlib import Path
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -27,6 +28,7 @@ from app.core.security import create_access_token, hash_password
 from app.models.direction import Direction
 from app.models.user import RegistrationStatus, User, UserRole
 from app.models.user_profile import UserProfile
+from app.schemas.auth import StudyHistory
 from app.repositories import user_repository
 from app.db.session import SessionLocal
 from app.services import auth_service, bot_sync_service, push_service, telegram_service
@@ -37,6 +39,7 @@ logger = logging.getLogger(__name__)
 CLOTHES_SIZES = ["XS", "S", "M", "L", "XL", "XXL"]
 # Коды соответствуют списку в bot/utils/faculties.py.
 FACULTIES = ("НАБ", "СНИМК", "ФИНФАК", "ЮРФАК", "МЭО", "ФЭБ", "ВШУ", "ФИТИАБД")
+DEGREE_LABELS = {"bachelor": "Бакалавриат", "master": "Магистратура"}
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 # Сигнатуры форматов, которые принимаем (фронт и так ужимает в JPEG).
 IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG", b"RIFF")
@@ -125,6 +128,23 @@ def photo_path(name: str) -> Path:
 
 # ── Анкета ──
 
+def _education(raw: str) -> dict:
+    try:
+        history = {key: record for key, record in StudyHistory.model_validate_json(raw).model_dump().items()
+                   if record is not None}
+    except ValidationError as exc:
+        raise RegistrationError("Проверьте факультет, статус, группу и год обучения") from exc
+    if not history:
+        raise RegistrationError("Укажите хотя бы одну ступень обучения")
+    for record in history.values():
+        record["faculty"] = record["faculty"].upper()
+        if record["faculty"] not in FACULTIES:
+            raise RegistrationError("Выберите факультет из списка")
+        if (record.get("year") or 0) > datetime.datetime.now(bot_sync_service.MSK).year:
+            raise RegistrationError("Год набора или выпуска ещё не наступил")
+    return history
+
+
 def register(
     db: Session,
     init_data: str,
@@ -139,16 +159,23 @@ def register(
     other_units: str,
     photos: list[bytes],
     faculty: str | None = None,
+    education: str | None = None,
 ) -> User:
     tg_user = auth_service.telegram_user(init_data)
     full_name = _full_name(full_name)
-    faculty = faculty.strip().upper() if faculty else None
-    if faculty and faculty not in FACULTIES:
-        raise RegistrationError("Выберите факультет из списка")
+    history = _education(education) if education is not None else None
+    if history:
+        latest = max(history.values(), key=lambda item: (item["status"] == "studying", item.get("year") or 0))
+        faculty, study_group = latest["faculty"], latest["group"]
+    else:
+        faculty = faculty.strip().upper() if faculty else None
+        if faculty and faculty not in FACULTIES:
+            raise RegistrationError("Выберите факультет из списка")
+        study_group = _required(study_group, "Группа", 64)
     profile_fields = {
         "birthday": _birthday(birthday),
         "direction_id": direction_id,
-        "study_group": _required(study_group, "Группа", 64),
+        "study_group": study_group,
         "phone": _phone(phone),
         "email": _email(email),
         "clothes_size": _size(clothes_size),
@@ -197,6 +224,8 @@ def register(
         setattr(profile, key, value)
     if faculty:
         profile.faculty = faculty
+    if history is not None:
+        profile.education = history
     profile.photo1, profile.photo2 = names
     user.directions = [db.get(Direction, direction_id)] if direction_id is not None else []
     profile.submitted_at = datetime.datetime.now(datetime.UTC)
@@ -222,13 +251,26 @@ def _send_to_archive(db: Session, user: User, profile: UserProfile, photos: list
     direction = db.get(Direction, profile.direction_id) if profile.direction_id else None
     esc = html.escape
     tag = f"@{user.telegram_username}" if user.telegram_username else "без тега"
+    if profile.education is not None:
+        education_lines = []
+        for key, label in DEGREE_LABELS.items():
+            record = profile.education.get(key)
+            description = "—"
+            if record:
+                status = "Выпуск" if record["status"] == "graduated" else "Учится"
+                if year := record.get("year"):
+                    status += f" {year}" if record["status"] == "graduated" else f" с {year}"
+                description = " · ".join(filter(None, (record["faculty"], status, record.get("group"))))
+            education_lines.append(f"🎓 <b>{label}:</b> {esc(description)}")
+    else:
+        education_lines = [f"🏫 <b>Факультет:</b> {esc(profile.faculty or '—')}",
+                           f"🎓 <b>Группа:</b> {esc(profile.study_group)}"]
     lines = [
         "🆕 <b>Анкета из трекера</b>",
         f"👤 <b>ФИО:</b> {esc(user.full_name)}",
         f"🎂 <b>День рождения:</b> {profile.birthday:%d.%m.%Y}",
         f"🧭 <b>Направление:</b> {esc(direction.name) if direction else '—'}",
-        f"🏫 <b>Факультет:</b> {esc(profile.faculty or '—')}",
-        f"🎓 <b>Группа:</b> {esc(profile.study_group)}",
+        *education_lines,
         f"📞 <b>Телефон:</b> +{profile.phone}",
         f"✉️ <b>Почта:</b> {esc(profile.email)}",
         f"👕 <b>Размер:</b> {esc(profile.clothes_size)}",

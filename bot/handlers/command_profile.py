@@ -47,7 +47,8 @@ from handlers.command_tracker import (
 )
 from utils.faculties import FACULTIES, canonical_faculty, faculty_for_group
 from utils.format import DIVIDER, field, format_phone
-from utils.helpers import first_last, mention
+from utils.helpers import first_last, mention, moscow_today
+from utils.study_groups import DEGREES, PROGRAMS, STATUSES, legacy_education, study_description, study_records
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,7 @@ class Field:
     hint: str
     required: bool
     parse: Callable[[str], tuple[Any, str | None]]
-    kind: str = "text"  # text | photo (ответ — фото, храним его file_id)
+    kind: str = "text"
 
 
 # Порядок и состав — как в карточке !инфо.
@@ -167,12 +168,9 @@ FIELDS: tuple[Field, ...] = (
     Field("ik_div", "Направление", "🧭", "В каком направлении ты состоишь?",
           "ЦТ · СМИ · Фото · Дизайн · ПЗ · F&amp;U prod. Можно несколько через запятую.",
           False, _text),
-    Field("faculty", "Факультет", "🏫", "На каком факультете ты учишься или учился?",
-          "Выбери факультет из списка.", False, _faculty),
-    Field("group", "Группа", "🎓", "Твоя учебная группа?",
-          "Например: <code>НБ23-1</code>. Для магистратуры укажи программу и год набора: "
-          "<code>магистратура 2025, ПИ25-1</code>. Для выпуска можно написать <code>выпуск 2025</code>.",
-          False, _text),
+    *(Field(key, PROGRAMS[degree][0], "🎓", f"{PROGRAMS[degree][0]}. На каком факультете?",
+            "Выбери факультет Финуниверситета. Если не учился здесь на этой ступени, пропусти её.",
+            False, _faculty, kind="study") for key, degree in DEGREES.items()),
     Field("phone", "Номер телефона", "📞", "Номер телефона?",
           "Жми <b>«Отправить мой номер»</b> внизу — подставлю сам. "
           "Или впиши руками: <code>+7 999 123-45-67</code>", False, _phone),
@@ -199,6 +197,7 @@ BY_KEY = {f.key: f for f in FIELDS}
 
 class Form(StatesGroup):
     question = State()   # ждём текстовый ответ
+    study_details = State()
     card = State()       # на экране карточка, ждём кнопку
 
 
@@ -235,8 +234,8 @@ def _question_kb(fld: Field, editing_one: bool) -> InlineKeyboardMarkup | ReplyK
     if fld.key == "phone":
         return _phone_kb(editing_one)
     rows = []
-    if fld.key == "faculty":
-        buttons = [_btn(code, f"faculty:{code}") for code in FACULTIES]
+    if fld.kind == "study":
+        buttons = [_btn(code, f"faculty:{fld.key}:{code}") for code in FACULTIES]
         rows.extend(buttons[start:start + 2] for start in range(0, len(buttons), 2))
     row = []
     if not fld.required:
@@ -278,6 +277,8 @@ def _confirm_kb() -> InlineKeyboardMarkup:
 # ─────────────────────────── тексты ───────────────────────────
 
 def _shown(key: str, value) -> str:
+    if key in DEGREES:
+        return study_description(value)
     if key in PHOTO_SLOTS:
         return "загружено ✅" if value else ""
     if key == "birthday" and isinstance(value, datetime):
@@ -328,7 +329,7 @@ def _question_text(idx: int, fld: Field, error: str | None,
         lines += ["", f"⚠️ {error}"]
     if fld.kind == "photo":
         lines += ["", "<i>Пришли фото сообщением — я его подчищу.</i>"]
-    else:
+    elif fld.kind == "text":
         lines += ["", "<i>Ответь сообщением — я его подчищу.</i>"]
     return "\n".join(lines)
 
@@ -337,11 +338,12 @@ def _card_text(values: dict, saved: bool) -> str:
     head = "📇 <b>Твоя анкета</b>" if saved else "📝 <b>Проверь, что получилось</b>"
     lines = [head, DIVIDER]
     for fld in FIELDS:
-        value = values.get(fld.key)
-        if fld.key == "faculty" and not value:
-            value = faculty_for_group(values.get("group"))
-        lines.append(field(fld.label, _shown(fld.key, value),
+        lines.append(field(fld.label, _shown(fld.key, values.get(fld.key)),
                            fld.emoji, placeholder="—"))
+    if not values.get("education_explicit") and not any(values.get(key) for key in DEGREES):
+        legacy = " · ".join(filter(None, (values.get("faculty"), values.get("group"))))
+        if legacy:
+            lines.append(field("Учёба в старой анкете", legacy, "🏫"))
     lines.append(field("В активе",
                        "✅ да" if _is_active(values) else "🚫 нет",
                        "🏷️", placeholder="—"))
@@ -439,6 +441,13 @@ async def _load(user, state: FSMContext) -> bool:
             current = getattr(activist, fld.key, None)
             if current not in (None, "", 0):
                 values[fld.key] = current
+        values["faculty"] = activist.faculty or faculty_for_group(activist.group)
+        values["group"] = activist.group
+        values["education_explicit"] = activist.education is not None
+        education = activist.education
+        if education is None:
+            education = legacy_education(activist.faculty, activist.group, moscow_today())
+        values.update(education)
         values["is_active"] = (True if activist.is_active is None
                                else bool(activist.is_active))
         async with async_session_maker() as session:
@@ -553,6 +562,8 @@ async def _skip_field(bot: Bot, chat_id: int, user_id: int,
     data = await state.get_data()
     values = dict(data.get("values", {}))
     values.pop(fld.key, None)
+    if fld.kind == "study":
+        values["education_explicit"] = True
     await state.update_data(values=values)
     await _advance(bot, chat_id, user_id, state)
 
@@ -607,6 +618,10 @@ async def on_answer(message: Message, state: FSMContext):
         await _show_question(bot, chat_id, user.id, state, error)
         return
 
+    if fld.kind == "study":
+        await _show_study_details(bot, chat_id, user.id, state, fld, value)
+        return
+
     values = dict(data.get("values", {}))
     values[fld.key] = value
     await state.update_data(values=values)
@@ -625,14 +640,80 @@ async def cb_faculty(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     one = data.get("one")
     fld = BY_KEY[one] if one else FIELDS[data.get("idx", 0)]
-    value = call.data.split(":", 2)[2]
-    if fld.key != "faculty" or value not in FACULTIES:
+    parts = call.data.split(":")
+    if len(parts) != 4 or parts[2] != fld.key or fld.kind != "study" or parts[3] not in FACULTIES:
         await call.answer()
         return
     _remember(call)
     await call.answer()
-    await state.update_data(values={**data.get("values", {}), "faculty": value})
-    await _advance(call.bot, call.message.chat.id, call.from_user.id, state)
+    await _show_study_details(call.bot, call.message.chat.id, call.from_user.id, state, fld, parts[3])
+
+
+async def _show_study_details(bot: Bot, chat_id: int, user_id: int, state: FSMContext,
+                              fld: Field, faculty: str, error: str = "") -> None:
+    await state.update_data(study_key=fld.key, study_faculty=faculty)
+    await state.set_state(Form.study_details)
+    text = (f"🎓 <b>{fld.label} · {faculty}</b>\n\n"
+            "Если хочешь указать год или группу, напиши <code>учусь 2024 НБ24-1</code> "
+            "или <code>выпуск 2025 НБ21-1</code>. Год означает набор для студента и выпуск для выпускника.\n\n"
+            "Если год и группа неизвестны, выбери статус кнопкой.")
+    if error:
+        text += f"\n\n⚠️ {error}"
+    buttons = [_btn(label, f"study:{status}") for status, label in STATUSES.items()]
+    await _screen(bot, chat_id, user_id, text, _kb(buttons, [_btn("↩️ Назад", "study:back")]))
+
+
+def _parse_study(raw: str) -> dict | None:
+    status_text, _, rest = " ".join(raw.split()).partition(" ")
+    status = {"учусь": "studying", "выпуск": "graduated"}.get(status_text.casefold())
+    if status is None:
+        return None
+    first, _, tail = rest.partition(" ")
+    year = None
+    if first.isascii() and first.isdecimal():
+        if len(first) != 4 or not 1900 <= int(first) <= moscow_today().year:
+            return None
+        year, rest = int(first), tail
+    if len(rest) > 64:
+        return None
+    return {"status": status, "year": year, "group": rest}
+
+
+async def _save_study_answer(bot: Bot, chat_id: int, user_id: int, state: FSMContext, details: dict):
+    data = await state.get_data()
+    values = dict(data.get("values", {}))
+    values[data["study_key"]] = {"faculty": data["study_faculty"], **details}
+    values["education_explicit"] = True
+    await state.update_data(values=values)
+    await _advance(bot, chat_id, user_id, state)
+
+
+@profile_router.message(Form.study_details, F.chat.type == "private")
+async def on_study_details(message: Message, state: FSMContext):
+    await _drop_msg(message.bot, message.chat.id, message.message_id)
+    details = _parse_study(message.text or "")
+    if details is None:
+        data = await state.get_data()
+        await _show_study_details(message.bot, message.chat.id, message.from_user.id, state,
+                                  BY_KEY[data["study_key"]], data["study_faculty"],
+                                  "Проверь статус, год и группу или выбери статус кнопкой.")
+        return
+    await _save_study_answer(message.bot, message.chat.id, message.from_user.id, state, details)
+
+
+@profile_router.callback_query(Form.study_details, F.data.startswith(f"{CB}:study:"))
+async def cb_study_details(call: CallbackQuery, state: FSMContext):
+    status = call.data.split(":")[-1]
+    if status not in STATUSES and status != "back":
+        await call.answer()
+        return
+    _remember(call)
+    await call.answer()
+    if status == "back":
+        await _show_question(call.bot, call.message.chat.id, call.from_user.id, state)
+        return
+    await _save_study_answer(call.bot, call.message.chat.id, call.from_user.id, state,
+                             {"status": status, "year": None, "group": ""})
 
 
 @profile_router.callback_query(Form.question, F.data == f"{CB}:skip")
@@ -720,7 +801,15 @@ async def cb_save(call: CallbackQuery, state: FSMContext):
         # Пропущенное поле — это осознанное «пусто», поэтому пишем и пустые.
         payload = {fld.key: values.get(fld.key, None if fld.key == "birthday" else "")
                    for fld in FIELDS if fld.kind == "text"}
-        payload["faculty"] = values.get("faculty") or None
+        if values.get("education_explicit"):
+            education = {key: values[key] for key in DEGREES if values.get(key)}
+            payload["education"] = education
+            keeps_legacy = existing and len(study_records(
+                education, existing.faculty, existing.group, moscow_today(),
+            )) > len(education)
+            if education and not keeps_legacy:
+                latest = max(education.values(), key=lambda item: (item["status"] == "studying", item.get("year") or 0))
+                payload.update(faculty=latest["faculty"], group=latest.get("group") or "")
         payload["is_active"] = _is_active(values)
         activist = await dao.save(user.id, user.username, payload, existing)
         await dao.set_photos(activist.id, {slot: values[key] for key, slot in PHOTO_SLOTS.items()})
@@ -734,11 +823,8 @@ def _archive_caption(user, values: dict, fresh: bool) -> str:
     tag = mention(user.username) or "без тега"
     lines = [head, DIVIDER]
     for fld in FIELDS:
-        if fld.kind == "text":
-            value = values.get(fld.key)
-            if fld.key == "faculty" and not value:
-                value = faculty_for_group(values.get("group"))
-            lines.append(field(fld.label, _shown(fld.key, value),
+        if fld.kind != "photo":
+            lines.append(field(fld.label, _shown(fld.key, values.get(fld.key)),
                                fld.emoji, placeholder="—"))
     lines.append(field("В активе", "да" if _is_active(values) else "нет", "🏷️"))
     lines.append(f'💬 <b>Telegram:</b> <a href="tg://user?id={user.id}">'

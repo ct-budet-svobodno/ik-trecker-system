@@ -11,7 +11,9 @@
 поэтому пишем одной короткой транзакцией с ожиданием блокировки.
 """
 import datetime
+import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 
@@ -82,16 +84,27 @@ def sync_profile(user: User, profile: UserProfile, direction_code: str | None) -
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            if profile.faculty:
+            if profile.faculty or profile.education is not None:
                 # Бот и трекер могут запуститься в любом порядке.
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(activists)")}
-                if "faculty" not in columns:
+                if profile.faculty and "faculty" not in columns:
                     conn.execute("ALTER TABLE activists ADD COLUMN faculty VARCHAR(16)")
+                if profile.education is not None:
+                    if "education" not in columns:
+                        conn.execute("ALTER TABLE activists ADD COLUMN education JSON")
+                    fields["education"] = json.dumps(profile.education, ensure_ascii=False)
+            if profile.faculty:
                 fields["faculty"] = profile.faculty
             activist_id = _find_activist(conn, user.telegram_id, tag)
             current = None
             if activist_id is not None:
-                current = conn.execute("SELECT ik_div FROM activists WHERE id = ?", (activist_id,)).fetchone()
+                current = conn.execute('SELECT ik_div, "group" FROM activists WHERE id = ?', (activist_id,)).fetchone()
+                if profile.education and len(profile.education) == 1 and current and re.search(
+                    r"\bвыпуск(?:ник(?:и)?|ница)?\b", current[1] or "", flags=re.IGNORECASE,
+                ):
+                    # Отдельная ступень не отменяет выпуск из старой анкеты без указания ступени.
+                    fields.pop("group")
+                    fields.pop("faculty", None)
             fields["ik_div"] = merge_direction(current[0] if current else None, direction_code)
             if activist_id is None:
                 # «group» — служебное слово SQL, поэтому все имена колонок в кавычках.

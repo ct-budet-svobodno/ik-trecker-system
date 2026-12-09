@@ -7,10 +7,12 @@ from sqlalchemy import select
 
 from database.engine import async_session_maker
 from database.models import Activists
+from utils.faculties import faculty_for_group
 from utils.helpers import mention, format_activist
 from utils.format import DIVIDER, field, format_phone
 from utils.names import activist_by_tg_id
 from utils.stats import activist_stats_line
+from utils.study_groups import DEGREES, PROGRAMS, study_description
 
 
 info_router = Router()
@@ -72,12 +74,18 @@ def _render_activist(activist, stats_line: str | None = None) -> str:
     e = html.escape
     fio = e(activist.fio.strip()) if activist.fio else "Активист"
     header = f"👤 <b>{fio}</b>"
+    if activist.education is None:
+        education = [field("Факультет", activist.faculty or faculty_for_group(activist.group), "🏫", placeholder="—"),
+                     field("Группа", activist.group, "🎓", placeholder="—")]
+    else:
+        education = [field(PROGRAMS[degree][0], study_description(activist.education.get(key)), "🎓", placeholder="—")
+                     for key, degree in DEGREES.items()]
 
     # Пустые поля показываем прочерком — чтобы структура анкеты была видна целиком.
     body = [
         field("День рождения", _birthday(activist.birthday), "🎂", placeholder="—"),
         field("Направление", activist.ik_div, "🧭", placeholder="—"),
-        field("Группа", activist.group, "🎓", placeholder="—"),
+        *education,
         field("Номер телефона", format_phone(activist.phone), "📞", code=True, placeholder="—"),
         field("Почта", activist.email, "✉️", placeholder="—"),
         field("Телеграм", mention(activist.tg_username), "✈️", placeholder="—"),

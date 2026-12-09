@@ -87,8 +87,22 @@ function phone(value) {
         <dl v-if="item.profile" class="reg__meta">
           <div><dt>Направление</dt><dd>{{ item.profile.direction_name ?? '—' }}</dd></div>
           <div><dt>День рождения</dt><dd>{{ birthdayFmt.format(new Date(item.profile.birthday)) }}</dd></div>
-          <div v-if="item.profile.faculty"><dt>Факультет</dt><dd>{{ item.profile.faculty }}</dd></div>
-          <div><dt>Группа</dt><dd>{{ item.profile.study_group }}</dd></div>
+          <template v-if="item.profile.education">
+            <div v-for="(label, key) in { bachelor: 'Бакалавриат', master: 'Магистратура' }" :key="key">
+              <dt>{{ label }}</dt>
+              <dd v-if="item.profile.education[key]">
+                {{ item.profile.education[key].faculty }} ·
+                {{ item.profile.education[key].status === 'graduated' ? 'Выпуск' : 'Учится' }}
+                {{ item.profile.education[key].year ? `${item.profile.education[key].status === 'studying' ? 'с ' : ''}${item.profile.education[key].year}` : '' }}
+                {{ item.profile.education[key].group ? `· ${item.profile.education[key].group}` : '' }}
+              </dd>
+              <dd v-else>—</dd>
+            </div>
+          </template>
+          <template v-else>
+            <div v-if="item.profile.faculty"><dt>Факультет</dt><dd>{{ item.profile.faculty }}</dd></div>
+            <div><dt>Группа</dt><dd>{{ item.profile.study_group }}</dd></div>
+          </template>
           <div><dt>Телефон</dt><dd>{{ phone(item.profile.phone) }}</dd></div>
           <div><dt>Почта</dt><dd>{{ item.profile.email }}</dd></div>
           <div><dt>Размер</dt><dd>{{ item.profile.clothes_size }}</dd></div>

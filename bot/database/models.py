@@ -1,5 +1,5 @@
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import BigInteger, Boolean, Date, Integer, String, DateTime
+from sqlalchemy import BigInteger, Boolean, Date, Integer, JSON, String, DateTime
 from datetime import date, datetime
 
 
@@ -18,6 +18,7 @@ class Activists(Base):
     studak: Mapped[int] = mapped_column(Integer)
     group: Mapped[str] = mapped_column(String)
     faculty: Mapped[str | None] = mapped_column(String(16))
+    education: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     phone: Mapped[str] = mapped_column(String) # пусть будет лучше в стрингах храниться
     clothes_size: Mapped[int] = mapped_column(Integer)
     someone_div: Mapped[str] = mapped_column(String)

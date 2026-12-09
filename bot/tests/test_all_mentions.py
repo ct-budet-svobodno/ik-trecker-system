@@ -98,8 +98,11 @@ class MentionCommandsTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(await parse(message(f"{text}\nСбор")), dict(
-                    faculty=faculty, stage=stage, number=number, announcement="Сбор",
+                    faculty=faculty, stage=stage, degree=None, number=number, announcement="Сбор",
                 ))
+        result = await parse(message("!наб выпуск мага 2025"))
+        self.assertEqual((result["faculty"], result["stage"], result["degree"], result["number"]),
+                         ("НАБ", "выпуск", "мага", 2025))
         self.assertIn("error", await parse(message("!мага 3")))
         self.assertFalse(await parse(message("!НАБОР")))
         self.assertFalse(await parse(message("|НАБ")))
@@ -196,3 +199,47 @@ class MentionCommandsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Магистратура, 2 курс", body)
         self.assertIn("@master", body)
         self.assertNotIn("@tag_only", body)
+
+    async def test_dual_faculties_and_two_alumni_degrees(self):
+        async with self.maker() as session:
+            mixed = await session.get(Activists, 11)
+            mixed.education = {
+                "bachelor": {"faculty": "ФИТИАБД", "status": "graduated", "year": 2025, "group": "ПИ21-1"},
+                "master": {"faculty": "НАБ", "status": "studying", "year": 2025, "group": "НБ25-1"},
+            }
+            graduate = await session.get(Activists, 8)
+            graduate.education = {
+                "bachelor": {"faculty": "ФИТИАБД", "status": "graduated", "year": 2023, "group": "ПИ19-1"},
+                "master": {"faculty": "МЭО", "status": "graduated", "year": 2025, "group": "МЭО23-1"},
+            }
+            await session.commit()
+        old_faculty = message("!итиабд", user_id=601)
+        await dispatch(old_faculty)
+        table = old_faculty.bot.send_rich_message.await_args.kwargs["rich_message"].html
+        self.assertIn("<th>Бакалавриат</th><th>Магистратура</th>", table)
+        self.assertIn("ФИТИАБД · Выпуск 2025", table)
+        self.assertIn("НАБ · Учится с 2025", table)
+        self.assertIn("@master", table)
+
+        command_all._last_call.clear()
+        new_faculty = message("!наб мага 2", user_id=601)
+        await dispatch(new_faculty)
+        table = new_faculty.bot.send_rich_message.await_args.kwargs["rich_message"].html
+        self.assertIn("@master", table)
+        self.assertNotIn("@graduate_25", table)
+
+        command_all._last_call.clear()
+        alumni = message("!выпуск", user_id=601)
+        await dispatch(alumni)
+        body = alumni.answer.await_args.args[0]
+        self.assertEqual(body.count("@graduate_25"), 1)
+        self.assertIn("Выпуск 2023 · бакалавриат", body)
+        self.assertIn("Выпуск 2025 · магистратура", body)
+        self.assertIn("@master", body)
+
+        command_all._last_call.clear()
+        alumni = message("!выпуск бак 2025", user_id=601)
+        await dispatch(alumni)
+        body = alumni.answer.await_args.args[0]
+        self.assertIn("@master", body)
+        self.assertNotIn("@graduate_25", body)

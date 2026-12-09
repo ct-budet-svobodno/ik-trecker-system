@@ -18,6 +18,7 @@
 import datetime
 import logging
 import secrets
+import json
 import sqlite3
 import threading
 import time
@@ -48,7 +49,8 @@ DIRECTION_HINTS = [
 
 ACTIVISTS_QUERY = """
 SELECT a.id, a.tg_username, a.fio, a.email, a."group", a.phone, a.clothes_size,
-       a.someone_div, a.birthday, a.ik_div, l.tg_id, {faculty_column} AS faculty
+       a.someone_div, a.birthday, a.ik_div, l.tg_id,
+       {faculty_column} AS faculty, {education_column} AS education
 FROM activists a
 LEFT JOIN activist_links l ON l.activist_id = a.id
 WHERE a.is_active = 1
@@ -67,7 +69,8 @@ def _read_bot() -> tuple[list[dict], dict[int, dict[int, str]]]:
     conn.row_factory = sqlite3.Row
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(activists)")}
-        query = ACTIVISTS_QUERY.format(faculty_column="a.faculty" if "faculty" in columns else "NULL")
+        query = ACTIVISTS_QUERY.format(faculty_column="a.faculty" if "faculty" in columns else "NULL",
+                                       education_column="a.education" if "education" in columns else "NULL")
         rows = [dict(r) for r in conn.execute(query)]
         photos: dict[int, dict[int, str]] = {}
         try:
@@ -173,6 +176,7 @@ def _apply(db: Session, row: dict, photos: dict[int, str]) -> str:
             birthday=birthday,
             direction_id=user.directions[0].id if user.directions else None,
             faculty=row.get("faculty"),
+            education=json.loads(row["education"]) if row.get("education") else None,
             study_group=str(row["group"] or "")[:64],
             phone=str(row["phone"] or "")[:32],
             email=str(row["email"] or "")[:120],

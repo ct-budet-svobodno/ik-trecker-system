@@ -8,11 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database.admin_models import BotAdmin, PendingAdmin
 from database.models import Activists
 from database.profile_models import ActivistLink
-from utils.helpers import MSK
-from utils.roster_excel import COLUMNS, READ_ONLY
+from utils.helpers import MSK, moscow_today
+from utils.roster_excel import COLUMNS, EDUCATION_COLUMNS, READ_ONLY
+from utils.study_groups import legacy_education
 
 # Поля, которые загрузка вправе менять.
-EDITABLE = tuple(key for key, _, _ in COLUMNS if key not in READ_ONLY and key != "id")
+EDITABLE = ("education", *(key for key, _, _ in COLUMNS
+                           if key not in READ_ONLY and key not in EDUCATION_COLUMNS and key != "id"))
 
 
 def _now() -> datetime:
@@ -118,6 +120,8 @@ def _same(key: str, old, new) -> bool:
         return bool(old) == bool(new)
     if key == "studak":
         return (old or 0) == (new or 0)
+    if key == "education":
+        return old == new
     left = "" if old in (None, 0) else str(old).strip()
     right = "" if new in (None, 0) else str(new).strip()
     if key == "phone":
@@ -171,10 +175,16 @@ class RosterDAO:
 
         for row in rows:
             row_id = row.get("id")
+            activist = current.get(row_id)
+            if overrides := row.get("education_update"):
+                history = activist.education if activist else None
+                if history is None and activist is not None:
+                    history = legacy_education(activist.faculty, activist.group, moscow_today())
+                merged = {**(history or {}), **overrides}
+                row = {**row, "education": {key: value for key, value in merged.items() if value is not None}}
             if row_id is None:
                 creates.append(row)
                 continue
-            activist = current.get(row_id)
             if activist is None:
                 # id есть, но такой записи нет: файл от старой базы.
                 unknown.append(row)
@@ -199,6 +209,7 @@ class RosterDAO:
                 fio=row.get("fio", ""), email=row.get("email", ""),
                 studak=row.get("studak", 0), group=row.get("group", ""),
                 faculty=row.get("faculty"),
+                education=row.get("education"),
                 phone=row.get("phone", ""), tg_username=row.get("tg_username", ""),
                 clothes_size=row.get("clothes_size", ""),
                 someone_div=row.get("someone_div", ""),

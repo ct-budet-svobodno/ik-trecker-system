@@ -14,6 +14,16 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from utils.faculties import canonical_faculty
+from utils.helpers import moscow_today
+from utils.study_groups import DEGREES, STATUSES
+
+_EDUCATION_LABELS = {"bachelor": "Бакалавриат", "master": "Магистратура"}
+_EDUCATION_FIELDS = (("faculty", "факультет", 21), ("status", "статус", 20),
+                     ("year", "год набора / выпуска", 34), ("group", "группа", 22))
+EDUCATION_COLUMNS = {
+    f"{degree}_{part}": (degree, part)
+    for degree in DEGREES for part, _, _ in _EDUCATION_FIELDS
+}
 
 # (ключ в базе, заголовок в файле, ширина)
 COLUMNS = (
@@ -22,6 +32,8 @@ COLUMNS = (
     ("ik_div",       "Направление",           22),
     ("faculty",      "Факультет",             14),
     ("group",        "Группа",                14),
+    *((f"{degree}_{part}", f"{label} · {title}", width)
+      for degree, label in _EDUCATION_LABELS.items() for part, title, width in _EDUCATION_FIELDS),
     ("birthday",     "День рождения",         15),
     ("phone",        "Телефон",               16),
     ("email",        "Почта",                 26),
@@ -65,6 +77,15 @@ def _cell(key: str, activist, registered: bool):
     if key == "birthday":
         value = activist.birthday
         return value.date() if isinstance(value, datetime) else value
+    if key in EDUCATION_COLUMNS:
+        degree, part = EDUCATION_COLUMNS[key]
+        education = getattr(activist, "education", None)
+        if education is None:
+            return None
+        record = education.get(degree)
+        if not record:
+            return "—" if part == "faculty" else None
+        return STATUSES[record[part]] if part == "status" else record.get(part)
     value = getattr(activist, key, "")
     return "" if value in (None, 0) else value
 
@@ -134,6 +155,28 @@ def _to_bool(value, default: bool = True) -> bool:
     return text in ("да", "yes", "true", "1", "+", "х", "x", "v", "да ")
 
 
+def _education_update(col) -> dict:
+    updates = {}
+    for degree, label in _EDUCATION_LABELS.items():
+        raw = {part: _to_str(col(f"{degree}_{part}")) for part, _, _ in _EDUCATION_FIELDS}
+        if not any(raw.values()):
+            continue
+        if raw["faculty"] in ("—", "-") and not any(raw[part] for part in ("status", "year", "group")):
+            updates[degree] = None
+            continue
+        faculty = canonical_faculty(raw["faculty"])
+        status = next((key for key, text in STATUSES.items() if text.casefold() == raw["status"].casefold()), None)
+        if not faculty or not status:
+            raise ValueError(f"{label}: укажи факультет и статус «Учусь» или «Выпуск»")
+        year = int(raw["year"]) if raw["year"] else None
+        if year is not None and not 1900 <= year <= moscow_today().year:
+            raise ValueError(f"{label}: проверь год набора или выпуска")
+        if len(raw["group"]) > 64:
+            raise ValueError(f"{label}: название группы должно быть до 64 символов")
+        updates[degree] = {"faculty": faculty, "status": status, "year": year, "group": raw["group"]}
+    return updates
+
+
 def parse_workbook(data: io.BytesIO) -> tuple[list[dict], list[str]]:
     """Разобрать загруженный файл.
 
@@ -199,6 +242,8 @@ def parse_workbook(data: io.BytesIO) -> tuple[list[dict], list[str]]:
                 item["faculty"] = canonical_faculty(raw_faculty)
                 if raw_faculty and not item["faculty"]:
                     raise ValueError(f"неизвестный факультет «{raw_faculty}»")
+            if education_update := _education_update(col):
+                item["education_update"] = education_update
             item["tg_username"] = item["tg_username"].lstrip("@")
         except (ValueError, TypeError) as err:
             errors.append(f"строка {line} ({fio}): {err}")
