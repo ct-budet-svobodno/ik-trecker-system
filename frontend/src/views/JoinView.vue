@@ -24,11 +24,12 @@ const stage = ref(authStore.telegramStatus === 'pending' || authStore.telegramSt
 const error = ref('')
 const isBusy = ref(false)
 
-const options = ref({ directions: [], clothes_sizes: [] })
+const options = ref({ directions: [], faculties: [], clothes_sizes: [] })
 
 const fullName = ref('')
 const birthday = ref('')
 const directionId = ref('')
+const faculty = ref('')
 const studyGroup = ref('')
 const phone = ref('')
 const email = ref('')
@@ -99,6 +100,7 @@ const CHECKS = [
   ['j-birthday', 'день рождения', () => !!birthday.value],
   ['j-size', 'размер одежды', () => !!clothesSize.value],
   ['j-direction', 'направление', () => !!directionId.value],
+  ['j-faculty', 'факультет', () => !!faculty.value],
   ['j-group', 'учебную группу', () => !!studyGroup.value.trim()],
   ['j-phone', 'телефон', () => phone.value.replace(/\D/g, '').length >= 10],
   ['j-email', 'почту', () => /^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(email.value.trim())],
@@ -134,6 +136,7 @@ async function submit() {
   form.append('full_name', fullName.value)
   form.append('birthday', birthday.value)
   if (directionId.value) form.append('direction_id', directionId.value)
+  form.append('faculty', faculty.value)
   form.append('study_group', studyGroup.value)
   form.append('phone', phone.value)
   form.append('email', email.value)
@@ -239,8 +242,14 @@ async function checkAgain() {
           <option v-for="d in options.directions" :key="d.id" :value="d.id">{{ d.name }}</option>
         </select>
 
+        <label for="j-faculty">Факультет</label>
+        <select id="j-faculty" v-model="faculty" :class="{ 'join-invalid': isInvalid('j-faculty') }" :aria-invalid="isInvalid('j-faculty')" @change="touched('j-faculty')" required>
+          <option value="" disabled>Выберите факультет</option>
+          <option v-for="code in options.faculties" :key="code" :value="code">{{ code }}</option>
+        </select>
+
         <label for="j-group">Учебная группа</label>
-        <input id="j-group" v-model="studyGroup" :class="{ 'join-invalid': isInvalid('j-group') }" @input="touched('j-group')" required maxlength="64" />
+        <input id="j-group" v-model="studyGroup" :class="{ 'join-invalid': isInvalid('j-group') }" @input="touched('j-group')" required maxlength="64" placeholder="НБ23-1 или магистратура 2025, ПИ25-1" />
 
         <label for="j-phone">Телефон</label>
         <input id="j-phone" v-model="phone" :class="{ 'join-invalid': isInvalid('j-phone') }" @input="touched('j-phone')" type="tel" required maxlength="32" autocomplete="tel" />

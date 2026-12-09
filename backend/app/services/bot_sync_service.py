@@ -81,6 +81,13 @@ def sync_profile(user: User, profile: UserProfile, direction_code: str | None) -
     conn = sqlite3.connect(settings.bot_db_path, timeout=15)
     try:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if profile.faculty:
+                # Бот и трекер могут запуститься в любом порядке.
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(activists)")}
+                if "faculty" not in columns:
+                    conn.execute("ALTER TABLE activists ADD COLUMN faculty VARCHAR(16)")
+                fields["faculty"] = profile.faculty
             activist_id = _find_activist(conn, user.telegram_id, tag)
             current = None
             if activist_id is not None:

@@ -13,11 +13,14 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from utils.faculties import canonical_faculty
+
 # (ключ в базе, заголовок в файле, ширина)
 COLUMNS = (
     ("id",           "id",                    6),
     ("fio",          "ФИО",                   32),
     ("ik_div",       "Направление",           22),
+    ("faculty",      "Факультет",             14),
     ("group",        "Группа",                14),
     ("birthday",     "День рождения",         15),
     ("phone",        "Телефон",               16),
@@ -191,6 +194,11 @@ def parse_workbook(data: io.BytesIO) -> tuple[list[dict], list[str]]:
                 if key == "fio":
                     continue
                 item[key] = _to_str(col(key))
+            if "faculty" in header:
+                raw_faculty = _to_str(col("faculty"))
+                item["faculty"] = canonical_faculty(raw_faculty)
+                if raw_faculty and not item["faculty"]:
+                    raise ValueError(f"неизвестный факультет «{raw_faculty}»")
             item["tg_username"] = item["tg_username"].lstrip("@")
         except (ValueError, TypeError) as err:
             errors.append(f"строка {line} ({fio}): {err}")

@@ -87,6 +87,7 @@ function phone(value) {
         <dl v-if="item.profile" class="reg__meta">
           <div><dt>Направление</dt><dd>{{ item.profile.direction_name ?? '—' }}</dd></div>
           <div><dt>День рождения</dt><dd>{{ birthdayFmt.format(new Date(item.profile.birthday)) }}</dd></div>
+          <div v-if="item.profile.faculty"><dt>Факультет</dt><dd>{{ item.profile.faculty }}</dd></div>
           <div><dt>Группа</dt><dd>{{ item.profile.study_group }}</dd></div>
           <div><dt>Телефон</dt><dd>{{ phone(item.profile.phone) }}</dd></div>
           <div><dt>Почта</dt><dd>{{ item.profile.email }}</dd></div>

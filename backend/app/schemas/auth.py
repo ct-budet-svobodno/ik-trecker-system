@@ -35,7 +35,8 @@ class RegistrationDirection(BaseModel):
 
 
 class RegistrationOptions(BaseModel):
-    """Что нужно форме анкеты до входа: направления и размеры."""
+    """Списки для анкеты до входа."""
 
     directions: list[RegistrationDirection]
+    faculties: list[str]
     clothes_sizes: list[str]

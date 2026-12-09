@@ -17,6 +17,7 @@ class Activists(Base):
     email: Mapped[str] = mapped_column(String)
     studak: Mapped[int] = mapped_column(Integer)
     group: Mapped[str] = mapped_column(String)
+    faculty: Mapped[str | None] = mapped_column(String(16))
     phone: Mapped[str] = mapped_column(String) # пусть будет лучше в стрингах храниться
     clothes_size: Mapped[int] = mapped_column(Integer)
     someone_div: Mapped[str] = mapped_column(String)

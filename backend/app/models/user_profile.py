@@ -18,6 +18,7 @@ class UserProfile(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     birthday: Mapped[datetime.date] = mapped_column(Date, nullable=False)
     direction_id: Mapped[int | None] = mapped_column(ForeignKey("directions.id", ondelete="SET NULL"), nullable=True)
+    faculty: Mapped[str | None] = mapped_column(String(16), nullable=True)
     study_group: Mapped[str] = mapped_column(String(64), nullable=False)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
     email: Mapped[str] = mapped_column(String(120), nullable=False)

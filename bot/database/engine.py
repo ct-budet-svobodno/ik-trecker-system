@@ -22,7 +22,11 @@ async_session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_
 
 async def init_db():
     async with engine.begin() as conn:
+        await conn.exec_driver_sql("BEGIN IMMEDIATE")
         await conn.run_sync(Base.metadata.create_all)
+        columns = await conn.exec_driver_sql("PRAGMA table_info(activists)")
+        if "faculty" not in {row[1] for row in columns}:
+            await conn.exec_driver_sql("ALTER TABLE activists ADD COLUMN faculty VARCHAR(16)")
 
 
 async def close_db():

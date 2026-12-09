@@ -48,7 +48,7 @@ DIRECTION_HINTS = [
 
 ACTIVISTS_QUERY = """
 SELECT a.id, a.tg_username, a.fio, a.email, a."group", a.phone, a.clothes_size,
-       a.someone_div, a.birthday, a.ik_div, l.tg_id
+       a.someone_div, a.birthday, a.ik_div, l.tg_id, {faculty_column} AS faculty
 FROM activists a
 LEFT JOIN activist_links l ON l.activist_id = a.id
 WHERE a.is_active = 1
@@ -66,7 +66,9 @@ def _read_bot() -> tuple[list[dict], dict[int, dict[int, str]]]:
     conn = sqlite3.connect(f"file:{settings.bot_db_path}?mode=ro", uri=True, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
-        rows = [dict(r) for r in conn.execute(ACTIVISTS_QUERY)]
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(activists)")}
+        query = ACTIVISTS_QUERY.format(faculty_column="a.faculty" if "faculty" in columns else "NULL")
+        rows = [dict(r) for r in conn.execute(query)]
         photos: dict[int, dict[int, str]] = {}
         try:
             for aid, slot, file_id in conn.execute("SELECT activist_id, slot, file_id FROM activist_photos"):
@@ -170,6 +172,7 @@ def _apply(db: Session, row: dict, photos: dict[int, str]) -> str:
             user_id=user.id,
             birthday=birthday,
             direction_id=user.directions[0].id if user.directions else None,
+            faculty=row.get("faculty"),
             study_group=str(row["group"] or "")[:64],
             phone=str(row["phone"] or "")[:32],
             email=str(row["email"] or "")[:120],

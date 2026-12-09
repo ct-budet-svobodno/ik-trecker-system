@@ -30,3 +30,7 @@ def faculty_for_group(group: str | None) -> str | None:
     """Например, «МЭО24-1» или «СНиМК, учебная группа»."""
     prefix = _GROUP_PREFIX.match(" ".join((group or "").casefold().split()))
     return FACULTY_ALIASES[prefix[1]] if prefix else None
+
+
+def canonical_faculty(value: str | None) -> str | None:
+    return FACULTY_ALIASES.get(" ".join((value or "").casefold().split()))

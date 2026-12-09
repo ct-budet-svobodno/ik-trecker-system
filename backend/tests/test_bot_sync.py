@@ -56,7 +56,7 @@ def _rows(path, sql, params=()):
 
 
 def test_approved_profile_appears_in_bot(client, admin_credentials, bot_db, direction):
-    _register(client, direction_id=str(direction.id))
+    _register(client, direction_id=str(direction.id), faculty="НАБ")
     # До одобрения в базе бота ничего нет.
     assert _rows(bot_db, "SELECT count(*) FROM activists") == [(0,)]
 
@@ -70,6 +70,7 @@ def test_approved_profile_appears_in_bot(client, admin_credentials, bot_db, dire
         TG_USER["username"], "Петров Пётр Петрович", "79991234567", "petr@urfu.me", "РИ-410015", "M",
     )
     assert div == direction.short_code and birthday.startswith("2004-05-17") and active == 1
+    assert _rows(bot_db, "SELECT faculty FROM activists") == [("НАБ",)]
     assert _rows(bot_db, "SELECT tg_id, activist_id FROM activist_links") == [(TG_USER["id"], aid)]
     assert _rows(bot_db, "SELECT slot, file_id FROM activist_photos ORDER BY slot") == [(1, "FILE_A"), (2, "FILE_B")]
 

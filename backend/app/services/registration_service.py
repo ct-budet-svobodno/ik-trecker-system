@@ -35,6 +35,8 @@ from app.services.exceptions import LinkCodeError, RegistrationError
 logger = logging.getLogger(__name__)
 
 CLOTHES_SIZES = ["XS", "S", "M", "L", "XL", "XXL"]
+# Коды соответствуют списку в bot/utils/faculties.py.
+FACULTIES = ("НАБ", "СНИМК", "ФИНФАК", "ЮРФАК", "МЭО", "ФЭБ", "ВШУ", "ФИТИАБД")
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 # Сигнатуры форматов, которые принимаем (фронт и так ужимает в JPEG).
 IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG", b"RIFF")
@@ -46,6 +48,7 @@ def options(db: Session) -> dict:
     directions = db.scalars(select(Direction).order_by(Direction.sort_order, Direction.id))
     return {
         "directions": [{"id": d.id, "name": d.name} for d in directions],
+        "faculties": FACULTIES,
         "clothes_sizes": CLOTHES_SIZES,
     }
 
@@ -135,9 +138,13 @@ def register(
     clothes_size: str,
     other_units: str,
     photos: list[bytes],
+    faculty: str | None = None,
 ) -> User:
     tg_user = auth_service.telegram_user(init_data)
     full_name = _full_name(full_name)
+    faculty = faculty.strip().upper() if faculty else None
+    if faculty and faculty not in FACULTIES:
+        raise RegistrationError("Выберите факультет из списка")
     profile_fields = {
         "birthday": _birthday(birthday),
         "direction_id": direction_id,
@@ -188,6 +195,8 @@ def register(
             photo_path(old).unlink(missing_ok=True)
     for key, value in profile_fields.items():
         setattr(profile, key, value)
+    if faculty:
+        profile.faculty = faculty
     profile.photo1, profile.photo2 = names
     user.directions = [db.get(Direction, direction_id)] if direction_id is not None else []
     profile.submitted_at = datetime.datetime.now(datetime.UTC)
@@ -218,6 +227,7 @@ def _send_to_archive(db: Session, user: User, profile: UserProfile, photos: list
         f"👤 <b>ФИО:</b> {esc(user.full_name)}",
         f"🎂 <b>День рождения:</b> {profile.birthday:%d.%m.%Y}",
         f"🧭 <b>Направление:</b> {esc(direction.name) if direction else '—'}",
+        f"🏫 <b>Факультет:</b> {esc(profile.faculty or '—')}",
         f"🎓 <b>Группа:</b> {esc(profile.study_group)}",
         f"📞 <b>Телефон:</b> +{profile.phone}",
         f"✉️ <b>Почта:</b> {esc(profile.email)}",

@@ -181,7 +181,7 @@ class RosterDAO:
                 continue
             touched.add(row_id)
             changed = [key for key in EDITABLE
-                       if not _same(key, getattr(activist, key, None), row.get(key))]
+                       if key in row and not _same(key, getattr(activist, key, None), row[key])]
             if changed:
                 updates.append({"row": row, "activist": activist, "changed": changed})
 
@@ -198,6 +198,7 @@ class RosterDAO:
             activist = Activists(
                 fio=row.get("fio", ""), email=row.get("email", ""),
                 studak=row.get("studak", 0), group=row.get("group", ""),
+                faculty=row.get("faculty"),
                 phone=row.get("phone", ""), tg_username=row.get("tg_username", ""),
                 clothes_size=row.get("clothes_size", ""),
                 someone_div=row.get("someone_div", ""),

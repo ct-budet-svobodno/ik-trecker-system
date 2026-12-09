@@ -45,6 +45,7 @@ from handlers.command_tracker import (
     GAMES_PAYLOAD, GAMES_TEXT, START_PAYLOADS, TRACKER_TEXT, game_invite, games_kb, play_start,
     tracker_kb,
 )
+from utils.faculties import FACULTIES, canonical_faculty, faculty_for_group
 from utils.format import DIVIDER, field, format_phone
 from utils.helpers import first_last, mention
 
@@ -140,6 +141,11 @@ def _not_photo(raw: str) -> tuple[Any, str | None]:
     return None, "Тут нужна фотография — пришли картинку, а не текст."
 
 
+def _faculty(raw: str) -> tuple[str | None, str | None]:
+    value = canonical_faculty(raw)
+    return (value, None) if value else (None, "Выбери факультет кнопкой или введи его сокращение.")
+
+
 @dataclass(frozen=True)
 class Field:
     key: str
@@ -161,8 +167,12 @@ FIELDS: tuple[Field, ...] = (
     Field("ik_div", "Направление", "🧭", "В каком направлении ты состоишь?",
           "ЦТ · СМИ · Фото · Дизайн · ПЗ · F&amp;U prod. Можно несколько через запятую.",
           False, _text),
+    Field("faculty", "Факультет", "🏫", "На каком факультете ты учишься или учился?",
+          "Выбери факультет из списка.", False, _faculty),
     Field("group", "Группа", "🎓", "Твоя учебная группа?",
-          "Начни с сокращения факультета, затем укажи учебную группу.", False, _text),
+          "Например: <code>НБ23-1</code>. Для магистратуры укажи программу и год набора: "
+          "<code>магистратура 2025, ПИ25-1</code>. Для выпуска можно написать <code>выпуск 2025</code>.",
+          False, _text),
     Field("phone", "Номер телефона", "📞", "Номер телефона?",
           "Жми <b>«Отправить мой номер»</b> внизу — подставлю сам. "
           "Или впиши руками: <code>+7 999 123-45-67</code>", False, _phone),
@@ -224,13 +234,19 @@ def _phone_kb(editing_one: bool) -> ReplyKeyboardMarkup:
 def _question_kb(fld: Field, editing_one: bool) -> InlineKeyboardMarkup | ReplyKeyboardMarkup:
     if fld.key == "phone":
         return _phone_kb(editing_one)
+    rows = []
+    if fld.key == "faculty":
+        buttons = [_btn(code, f"faculty:{code}") for code in FACULTIES]
+        rows.extend(buttons[start:start + 2] for start in range(0, len(buttons), 2))
     row = []
     if not fld.required:
         row.append(_btn("⏭ Пропустить", "skip"))
     if editing_one:
-        return _kb(row or [], [_btn("↩️ Назад к анкете", "card")])
+        if row:
+            rows.append(row)
+        return _kb(*rows, [_btn("↩️ Назад к анкете", "card")])
     row.append(_btn("❌ Отмена", "cancel"))
-    return _kb(row)
+    return _kb(*rows, row)
 
 
 def _is_active(values: dict) -> bool:
@@ -321,7 +337,10 @@ def _card_text(values: dict, saved: bool) -> str:
     head = "📇 <b>Твоя анкета</b>" if saved else "📝 <b>Проверь, что получилось</b>"
     lines = [head, DIVIDER]
     for fld in FIELDS:
-        lines.append(field(fld.label, _shown(fld.key, values.get(fld.key)),
+        value = values.get(fld.key)
+        if fld.key == "faculty" and not value:
+            value = faculty_for_group(values.get("group"))
+        lines.append(field(fld.label, _shown(fld.key, value),
                            fld.emoji, placeholder="—"))
     lines.append(field("В активе",
                        "✅ да" if _is_active(values) else "🚫 нет",
@@ -601,6 +620,21 @@ def _remember(call: CallbackQuery) -> None:
     _screens[call.from_user.id] = call.message.message_id
 
 
+@profile_router.callback_query(Form.question, F.data.startswith(f"{CB}:faculty:"))
+async def cb_faculty(call: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    one = data.get("one")
+    fld = BY_KEY[one] if one else FIELDS[data.get("idx", 0)]
+    value = call.data.split(":", 2)[2]
+    if fld.key != "faculty" or value not in FACULTIES:
+        await call.answer()
+        return
+    _remember(call)
+    await call.answer()
+    await state.update_data(values={**data.get("values", {}), "faculty": value})
+    await _advance(call.bot, call.message.chat.id, call.from_user.id, state)
+
+
 @profile_router.callback_query(Form.question, F.data == f"{CB}:skip")
 async def cb_skip(call: CallbackQuery, state: FSMContext):
     _remember(call)
@@ -686,6 +720,7 @@ async def cb_save(call: CallbackQuery, state: FSMContext):
         # Пропущенное поле — это осознанное «пусто», поэтому пишем и пустые.
         payload = {fld.key: values.get(fld.key, None if fld.key == "birthday" else "")
                    for fld in FIELDS if fld.kind == "text"}
+        payload["faculty"] = values.get("faculty") or None
         payload["is_active"] = _is_active(values)
         activist = await dao.save(user.id, user.username, payload, existing)
         await dao.set_photos(activist.id, {slot: values[key] for key, slot in PHOTO_SLOTS.items()})
@@ -700,7 +735,10 @@ def _archive_caption(user, values: dict, fresh: bool) -> str:
     lines = [head, DIVIDER]
     for fld in FIELDS:
         if fld.kind == "text":
-            lines.append(field(fld.label, _shown(fld.key, values.get(fld.key)),
+            value = values.get(fld.key)
+            if fld.key == "faculty" and not value:
+                value = faculty_for_group(values.get("group"))
+            lines.append(field(fld.label, _shown(fld.key, value),
                                fld.emoji, placeholder="—"))
     lines.append(field("В активе", "да" if _is_active(values) else "нет", "🏷️"))
     lines.append(f'💬 <b>Telegram:</b> <a href="tg://user?id={user.id}">'

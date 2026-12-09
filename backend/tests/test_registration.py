@@ -38,8 +38,9 @@ def _register(client, photos=(JPEG, JPEG), **overrides):
 def test_registration_waits_for_admin_then_logs_in(client, admin_credentials):
     options = client.get("/api/auth/telegram/registration-options").json()
     assert "M" in options["clothes_sizes"]
+    assert "ФИТИАБД" in options["faculties"]
 
-    assert _register(client).status_code == 201
+    assert _register(client, faculty="ФИТИАБД").status_code == 201
     # До одобрения — «на рассмотрении», не 404 и не вход.
     pending = _tg_login(client, _init_data())
     assert pending.status_code == 403 and pending.json()["detail"]["code"] == "registration_pending"
@@ -51,6 +52,7 @@ def test_registration_waits_for_admin_then_logs_in(client, admin_credentials):
     assert len(registrations) == 1
     reg = registrations[0]
     assert reg["telegram_username"] == TG_USER["username"]
+    assert reg["profile"]["faculty"] == "ФИТИАБД"
     assert reg["profile"]["phone"] == "79991234567" and reg["profile"]["clothes_size"] == "M"
     photo = client.get(f"/api/users/{reg['id']}/photo/1", headers=admin)
     assert photo.status_code == 200 and photo.content == JPEG
@@ -83,6 +85,7 @@ def test_rejected_can_resubmit(client, admin_credentials):
         ({"phone": "123"}, (JPEG, JPEG)),
         ({"email": "нет"}, (JPEG, JPEG)),
         ({"full_name": "Петя"}, (JPEG, JPEG)),
+        ({"faculty": "Не факультет"}, (JPEG, JPEG)),
         ({"clothes_size": "XXXXL"}, (JPEG, JPEG)),
         ({}, (b"not an image", JPEG)),
         ({"init_data": "hash=forged"}, (JPEG, JPEG)),
