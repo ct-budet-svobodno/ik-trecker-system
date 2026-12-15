@@ -108,7 +108,10 @@ async def with_admin_block(text: str, message: Message) -> str:
         return text
     text = f"{text}\n\n{ADMIN_HELP}"
     if can_post_to_flood(message.from_user):
-        text += "\n<code>!чат текст</code> — отправить сообщение во флуд ИК от лица бота"
+        text += (
+            "\n<code>!чат текст</code> — отправить сообщение во флуд ИК от лица бота"
+            "\n<code>!чат ссылка текст</code> — ответить на сообщение по ссылке из флуда"
+        )
     return text
 
 

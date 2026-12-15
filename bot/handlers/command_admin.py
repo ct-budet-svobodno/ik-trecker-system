@@ -17,6 +17,7 @@ import logging
 import os
 import re
 from datetime import datetime
+from urllib.parse import parse_qs, urlsplit
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -24,7 +25,8 @@ from aiogram.filters import BaseFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User,
+    BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+    ReplyParameters, User,
 )
 
 from database.admin_dao import AdminDAO, PendingDAO, RosterDAO
@@ -46,6 +48,8 @@ admin_router = Router()
 CB = "ad"
 MAX_FILE_BYTES = 5 * 1024 * 1024     # состав актива — это десятки килобайт
 PREVIEW_LIMIT = 12                   # сколько строк показывать в сводке
+FLOOD_MESSAGE_LINK = re.compile(r"^https?://t\.me/c(?:[/?#]|$)", re.IGNORECASE)
+FLOOD_MESSAGE_PATH = re.compile(r"/c/([1-9][0-9]{0,11})/(?:([1-9][0-9]{0,9})/)?([1-9][0-9]{0,9})")
 
 
 def owner_id() -> int | None:
@@ -142,6 +146,30 @@ def _is_panel_cmd(message: Message) -> bool:
 
 # ─────────────────────────── вход ───────────────────────────
 
+def _flood_reply(link: str, chat_id: int) -> tuple[ReplyParameters, int | None]:
+    url = urlsplit(link)
+    match = FLOOD_MESSAGE_PATH.fullmatch(url.path)
+    options = parse_qs(url.query, keep_blank_values=True)
+    if not match or "comment" in options or "direct" in options:
+        raise ValueError("Скопируй ссылку на конкретное сообщение во флуде ИК.")
+    channel, path_thread, message_id = match.groups()
+    # В ссылке Telegram использует MTProto ID супергруппы.
+    if -(1_000_000_000_000 + int(channel)) != chat_id:
+        raise ValueError("Эта ссылка ведёт в другой чат. Нужна ссылка из флуда ИК.")
+
+    query_threads = options.get("thread", [])
+    if query_threads:
+        if (
+            len(query_threads) != 1
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", query_threads[0])
+            or (path_thread is not None and path_thread != query_threads[0])
+        ):
+            raise ValueError("Скопируй ссылку на сообщение с корректной темой.")
+    thread = path_thread or (query_threads[0] if query_threads else None)
+    thread_id = int(thread) if thread not in (None, "1") else None
+    return ReplyParameters(message_id=int(message_id), allow_sending_without_reply=False), thread_id
+
+
 @admin_router.message(F.chat.type == "private", F.text.regexp(r"^\s*!чат(?:\s|$)", flags=re.IGNORECASE))
 async def post_to_flood(message: Message):
     if not can_post_to_flood(message.from_user) or message.forward_origin:
@@ -163,10 +191,30 @@ async def post_to_flood(message: Message):
         await message.answer("Укажи ID группы флуда ИК в FLOOD_CHAT_ID.")
         return
 
+    first, *rest = text.split(maxsplit=1)
+    reply_parameters = None
+    thread_id = None
+    if FLOOD_MESSAGE_LINK.match(first):
+        try:
+            reply_parameters, thread_id = _flood_reply(first, chat_id)
+        except ValueError as exc:
+            await message.answer(str(exc))
+            return
+        if not rest:
+            await message.answer("Добавь текст ответа после ссылки.")
+            return
+        text = rest[0]
+
     try:
-        await message.bot.send_message(chat_id, text, parse_mode=None)
+        await message.bot.send_message(
+            chat_id, text, parse_mode=None,
+            reply_parameters=reply_parameters, message_thread_id=thread_id,
+        )
     except TelegramAPIError:
-        await message.answer("Telegram не подтвердил отправку. Проверь флуд перед повтором.")
+        if reply_parameters:
+            await message.answer("Telegram не подтвердил отправку ответа. Проверь сообщение во флуде перед повтором.")
+        else:
+            await message.answer("Telegram не подтвердил отправку. Проверь флуд перед повтором.")
         return
     await message.answer("Отправлено во флуд ИК.")
 
