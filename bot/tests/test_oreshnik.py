@@ -36,7 +36,7 @@ def command(chat_id=-1, sender=100):
     )
 
 
-class OreshnikTests(unittest.IsolatedAsyncioTestCase):
+class GroupAttackTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         self.addAsyncCleanup(engine.dispose)
@@ -77,7 +77,7 @@ class OreshnikTests(unittest.IsolatedAsyncioTestCase):
                               + ['<a href="tg://user?id=10">А &amp; Б</a>'])
         async with self.maker() as session:
             dao = DuelDAO(session)
-            until = await dao.oreshnik_until(-3)
+            until = await dao.attack_cooldown_until(-3)
             batch = [s for s in await dao.list_dead(-3) if s.resurrect_at == until]
             self.assertCountEqual([s.user_id for s in batch], range(1, 11))
             self.assertEqual({until - s.dies_at for s in batch}, {timedelta(hours=2)})
@@ -114,7 +114,7 @@ class OreshnikTests(unittest.IsolatedAsyncioTestCase):
         async with self.maker() as session:
             dao = DuelDAO(session)
             self.assertEqual(len(await dao.list_dead(-1)), 10)
-            until = await dao.oreshnik_until(-1)
+            until = await dao.attack_cooldown_until(-1)
             await dao.revive_due(until)
         with patch.object(duel, "msk_now", return_value=until), patch(
             "database.duel_dao.msk_now", return_value=until
@@ -133,7 +133,7 @@ class OreshnikTests(unittest.IsolatedAsyncioTestCase):
         denied.answer.assert_not_awaited()
         async with self.maker() as session:
             for chat in (-1, -4):
-                self.assertIsNone(await DuelDAO(session).oreshnik_until(chat))
+                self.assertIsNone(await DuelDAO(session).attack_cooldown_until(chat))
                 self.assertFalse(await DuelDAO(session).list_dead(chat))
 
     async def test_change_during_countdown_aborts_whole_batch(self):
@@ -148,7 +148,7 @@ class OreshnikTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("отменён", msg.answer.await_args.args[0])
         async with self.maker() as session:
             self.assertEqual([s.user_id for s in await DuelDAO(session).list_dead(-1)], [1])
-            self.assertIsNone(await DuelDAO(session).oreshnik_until(-1))
+            self.assertIsNone(await DuelDAO(session).attack_cooldown_until(-1))
 
     async def test_failed_announcement_removes_batch_and_cooldown(self):
         msg = command()
@@ -159,7 +159,7 @@ class OreshnikTests(unittest.IsolatedAsyncioTestCase):
             await duel.oreshnik_cmd(msg)
         async with self.maker() as session:
             self.assertFalse(await DuelDAO(session).list_dead(-1))
-            self.assertIsNone(await DuelDAO(session).oreshnik_until(-1))
+            self.assertIsNone(await DuelDAO(session).attack_cooldown_until(-1))
 
     async def test_private_forwarded_and_disabled(self):
         msg = command()
@@ -176,3 +176,138 @@ class OreshnikTests(unittest.IsolatedAsyncioTestCase):
         await duel.oreshnik_cmd(msg)
         msg.bot.get_chat_member.assert_not_awaited()
         self.assertIn("отключён", msg.reply.await_args.args[0])
+
+    async def test_kraken_intro_ten_intervals_independent_timers_and_no_repeats(self):
+        msg = command(sender=20)
+        msg.text = "  !КрАкЕн  "
+        start = msk_now()
+        elapsed = 0
+        sent = []
+        durations = [10, 7200, 61, 3662, 3600, 45, 600, 60, 10, 7199]
+
+        async def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        async def answer(text, **kwargs):
+            sent.append((elapsed, text))
+            if len(sent) > 4:
+                await advance(0.25)  # отправка не должна сдвигать следующие захваты
+
+        duel.asyncio.sleep.side_effect = advance
+        msg.answer.side_effect = answer
+        self.enterContext(patch.object(duel, "monotonic", side_effect=lambda: elapsed))
+        self.enterContext(patch("database.duel_dao.msk_now",
+                                side_effect=lambda: start + timedelta(seconds=elapsed)))
+        self.enterContext(patch.object(duel.random, "shuffle", side_effect=lambda ids: ids.sort()))
+        draw = self.enterContext(patch.object(duel.random, "randint", side_effect=durations))
+        wake = self.enterContext(patch.object(duel, "wake_on_resurrection"))
+        await duel.duel_router.message.trigger(msg)
+        self.assertEqual([text for _, text in sent[:4]], [
+            "<b><i>Ничей голос не отзовется радостью</i></b>",
+            "И никто в храмы не кинется с воплем",
+            "Проклянут сей день проклинающие, способные разбудить сегодня...",
+            "Кракена!",
+        ])
+        self.assertEqual([t - sent[3][0] for t, _ in sent[4:]], list(range(5, 51, 5)))
+        self.assertIn("@user1 на 10 секунд!", sent[4][1])
+        self.assertIn("@user2 на 2 часа!", sent[5][1])
+        self.assertIn("@user3 на 1 минуту 1 секунду!", sent[6][1])
+        self.assertIn("tg://user?id=10", sent[-1][1])
+        self.assertEqual([c.args for c in draw.call_args_list], [(10, 7200)] * 10)
+        async with self.maker() as session:
+            dao = DuelDAO(session)
+            victims = sorted(await dao.list_dead(-1), key=lambda soul: soul.dies_at)
+            self.assertEqual([s.user_id for s in victims], list(range(1, 11)))
+            self.assertEqual([s.dies_at for s in victims],
+                             [start + timedelta(seconds=t) for t, _ in sent[4:]])
+            self.assertEqual([s.resurrect_at - s.dies_at for s in victims],
+                             [timedelta(seconds=n) for n in durations])
+            self.assertEqual(await dao.attack_cooldown_until(-1),
+                             victims[0].dies_at + timedelta(hours=2))
+            self.assertEqual([c.args[0] for c in wake.call_args_list], [s.resurrect_at for s in victims])
+            self.assertEqual([s.user_id for s in await dao.revive_due(victims[0].resurrect_at)], [1])
+
+    async def test_kraken_and_oreshnik_share_lock_and_cooldown_in_both_directions(self):
+        kraken, parallel = command(), command(sender=101)
+
+        async def during_intro(text, **kwargs):
+            if text == "Кракена!":
+                await duel.oreshnik_cmd(parallel)
+
+        kraken.answer.side_effect = during_intro
+        await duel.kraken_cmd(kraken)
+        parallel.reply.assert_awaited_once_with("Запуск уже идёт.")
+        await duel.oreshnik_cmd(parallel)
+        self.assertIn("Перезарядка", parallel.reply.await_args.args[0])
+        parallel.bot.get_chat_member.assert_not_awaited()
+        other = command(-2)
+        await duel.oreshnik_cmd(other)
+        self.assertEqual(other.answer.await_count, 3)
+        blocked = command(-2)
+        await duel.kraken_cmd(blocked)
+        self.assertIn("Перезарядка", blocked.reply.await_args.args[0])
+        blocked.bot.get_chat_member.assert_not_awaited()
+
+    async def test_kraken_replaces_departed_or_newly_muted_people(self):
+        msg = command(sender=1)
+        departed = set()
+
+        async def during_intro(text, **kwargs):
+            if text == "Кракена!":
+                departed.add(2)
+                async with self.maker() as session:
+                    await MuteDAO(session).mute(3, "", "", None, 100)
+
+        def lookup(chat_id, uid):
+            result = member(chat_id, uid)
+            if uid in departed:
+                result.status = "left"
+            return result
+
+        msg.answer.side_effect = during_intro
+        msg.bot.get_chat_member.side_effect = lookup
+        with patch.object(duel.random, "shuffle", side_effect=lambda ids: ids.sort()):
+            await duel.kraken_cmd(msg)
+        async with self.maker() as session:
+            victims = await DuelDAO(session).list_dead(-1)
+            self.assertCountEqual([s.user_id for s in victims], range(4, 14))
+
+    async def test_kraken_announcement_failure_only_reverts_unannounced_capture(self):
+        for chat, count in [(-1, 0), (-2, 2)]:
+            msg = command(chat)
+            msg.answer.side_effect = [None] * (4 + count) + [
+                TelegramBadRequest(method=SendMessage(chat_id=chat, text="x"), message="error")
+            ]
+            with self.assertRaises(TelegramBadRequest):
+                await duel.kraken_cmd(msg)
+            async with self.maker() as session:
+                dao = DuelDAO(session)
+                self.assertEqual(len(await dao.list_dead(chat)), count)
+                self.assertEqual(bool(await dao.attack_cooldown_until(chat)), bool(count))
+            self.assertNotIn(chat, duel._attacks_running)
+
+    async def test_kraken_can_be_disabled_separately_and_requires_ten(self):
+        msg = command(-5)
+        await duel.kraken_cmd(msg)
+        self.assertIn("10 живых", msg.reply.await_args.args[0])
+        msg.answer.assert_not_awaited()
+        async with self.maker() as session:
+            self.assertIsNone(await DuelDAO(session).attack_cooldown_until(-5))
+            await feature_dao.FeatureDAO(session).set("kraken", False)
+        msg = command()
+        await duel.kraken_cmd(msg)
+        msg.reply.assert_awaited_once_with("Кракен спит.")
+        await duel.oreshnik_cmd(msg)
+        self.assertEqual(msg.answer.await_count, 3)
+
+    async def test_short_capture_wakes_resurrection_worker_before_normal_poll(self):
+        self.enterContext(patch.object(duel_scheduler, "_wake", asyncio.Event()))
+        bot = SimpleNamespace(send_message=AsyncMock())
+        async with self.maker() as session:
+            soul = await DuelDAO(session).kraken_capture(-1, (1, "user1", ""), 10, first=True)
+        with patch.object(duel_scheduler, "msk_now", return_value=soul.resurrect_at):
+            duel_scheduler.wake_on_resurrection(soul.resurrect_at)
+            await asyncio.wait_for(duel_scheduler._wake.wait(), timeout=1)
+            self.assertEqual(await duel_scheduler.duel_tick(bot), (1, 0))
+        self.assertIn("@user1 воскрес!", bot.send_message.await_args.args[1])

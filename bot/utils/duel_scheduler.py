@@ -7,6 +7,7 @@
 import asyncio
 import logging
 from collections import defaultdict
+from datetime import datetime
 
 from aiogram import Bot
 
@@ -17,6 +18,13 @@ from utils.helpers import msk_now
 logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 30
+_wake = asyncio.Event()
+
+
+def wake_on_resurrection(when: datetime) -> None:
+    """Короткий мут Кракена может закончиться до очередного обхода."""
+    delay = max(0, (when - msk_now()).total_seconds())
+    asyncio.get_running_loop().call_later(delay, _wake.set)
 
 
 def _who(user_id: int, username: str | None, display: str | None) -> str:
@@ -57,8 +65,12 @@ async def duel_tick(bot: Bot) -> tuple[int, int]:
 
 async def duel_worker(bot: Bot) -> None:
     while True:
+        _wake.clear()
         try:
             await duel_tick(bot)
         except Exception:
             logger.exception("Ошибка в задаче дуэлей")
-        await asyncio.sleep(INTERVAL_SECONDS)
+        try:
+            await asyncio.wait_for(_wake.wait(), timeout=INTERVAL_SECONDS)
+        except TimeoutError:
+            pass

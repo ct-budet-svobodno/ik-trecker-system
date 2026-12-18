@@ -10,6 +10,7 @@
 !шальная — пуля наугад в случайного писавшего: шанс 1 к 2 попасть, флаг
 не спасает (это же рикошет, а не дуэль). В статистику дуэлей не пишем.
 !орешник — раз в два часа десять случайных участников молчат два часа.
+!кракен — забирает по человеку каждые пять секунд, общая перезарядка с !орешник.
 """
 import asyncio
 import html
@@ -22,13 +23,14 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNot
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
 
-from database.duel_dao import DuelDAO, FLAG_TTL, ORESHNIK_SIZE
+from database.duel_dao import DuelDAO, FLAG_TTL, GROUP_ATTACK_SIZE
 from database.engine import async_session_maker
 from database.feature_dao import feature_off_text, feature_on
 from database.stats_dao import StatsDAO
 from middlewares.message_counter import flush_stats
 from datetime import timedelta
 from utils.format import DIVIDER
+from utils.duel_scheduler import wake_on_resurrection
 from utils.helpers import msk_now
 from utils.names import display_name
 from utils.stats import plural
@@ -71,7 +73,14 @@ SHALNAYA_HIT_CHANCE = 3 / 4
 # Шальная — штука громкая, поэтому не чаще раза в 15 минут на чат.
 SHALNAYA_COOLDOWN_SECONDS = 15 * 60
 _last_shalnaya: dict[int, float] = {}
-_oreshnik_running: set[int] = set()
+_attacks_running: set[int] = set()
+KRAKEN_INTERVAL = 5
+KRAKEN_INTRO = (
+    "<b><i>Ничей голос не отзовется радостью</i></b>",
+    "И никто в храмы не кинется с воплем",
+    "Проклянут сей день проклинающие, способные разбудить сегодня...",
+    "Кракена!",
+)
 
 GROUP_ONLY = "Эта команда для группового чата — дуэли во флуде 🙂"
 BOT_DUEL_TEXT = "Тишь-тишь, молодёжь"
@@ -196,13 +205,15 @@ async def _resolve_target(message: Message) -> tuple[int, str, str] | None:
 
 
 def _left(delta) -> str:
-    """Остаток времени по-человечески: «5 мин», «1 ч 10 мин»."""
-    minutes = max(0, int(delta.total_seconds() // 60))
-    if minutes < 60:
-        return f"{minutes} {plural(minutes, 'минуту', 'минуты', 'минут')}"
-    hours, rest = divmod(minutes, 60)
-    tail = f" {rest} {plural(rest, 'минуту', 'минуты', 'минут')}" if rest else ""
-    return f"{hours} {plural(hours, 'час', 'часа', 'часов')}{tail}"
+    """Длительность для «через …» и «на …», включая короткие захваты."""
+    minutes, seconds = divmod(max(1, int(delta.total_seconds())), 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = (
+        (hours, "час", "часа", "часов"),
+        (minutes, "минуту", "минуты", "минут"),
+        (seconds, "секунду", "секунды", "секунд"),
+    )
+    return " ".join(f"{n} {plural(n, *forms)}" for n, *forms in parts if n)
 
 
 def _is_group(message: Message) -> bool:
@@ -382,74 +393,97 @@ async def shalnaya_cmd(message: Message):
     )
 
 
-async def _oreshnik_targets(message: Message, candidates: set[int]) -> list[tuple[int, str, str]]:
+async def _attack_member(message: Message, uid: int) -> tuple[int, str, str] | None:
+    try:
+        member = await message.bot.get_chat_member(message.chat.id, uid)
+    except (TelegramBadRequest, TelegramNotFound):
+        return None
+    if member.user.is_bot or member.status in ("left", "kicked"):
+        return None
+    if member.status == "restricted" and not (member.is_member and member.can_send_messages):
+        return None
+    return _me(member.user)
+
+
+async def _attack_targets(message: Message, candidates: set[int]) -> list[tuple[int, str, str]]:
     """Проверяем только до десятого участника. Из старой статистики люди могли уйти."""
     ids = list(candidates - {message.from_user.id, message.bot.id})
-    if len(ids) < ORESHNIK_SIZE:
+    if len(ids) < GROUP_ATTACK_SIZE:
         return []
     random.shuffle(ids)
     targets = []
     for uid in ids:
-        try:
-            member = await message.bot.get_chat_member(message.chat.id, uid)
-        except (TelegramBadRequest, TelegramNotFound):
+        target = await _attack_member(message, uid)
+        if target is None:
             continue
-        if member.user.is_bot or member.status in ("left", "kicked"):
-            continue
-        if member.status == "restricted" and not (member.is_member and member.can_send_messages):
-            continue
-        targets.append(_me(member.user))
-        if len(targets) == ORESHNIK_SIZE:
+        targets.append(target)
+        if len(targets) == GROUP_ATTACK_SIZE:
             break
     return targets
 
 
 @duel_router.message(F.text.strip().lower() == "!орешник")
 async def oreshnik_cmd(message: Message):
+    await _group_attack(message, "oreshnik")
+
+
+@duel_router.message(F.text.strip().lower() == "!кракен")
+async def kraken_cmd(message: Message):
+    await _group_attack(message, "kraken")
+
+
+async def _group_attack(message: Message, game: str):
     if not _is_group(message):
         await message.reply(GROUP_ONLY)
         return
     if (not message.from_user or message.from_user.is_bot or message.sender_chat
             or message.forward_origin):
         return
-    if not await feature_on("oreshnik"):
-        await message.reply(await feature_off_text("oreshnik"))
+    if not await feature_on(game):
+        await message.reply(await feature_off_text(game))
         return
     chat_id = message.chat.id
-    if chat_id in _oreshnik_running:
+    if chat_id in _attacks_running:
         await message.reply("Запуск уже идёт.")
         return
-    _oreshnik_running.add(chat_id)
+    _attacks_running.add(chat_id)
     try:
-        await _launch_oreshnik(message)
+        await _start_attack(message, game)
     finally:
-        _oreshnik_running.discard(chat_id)
+        _attacks_running.discard(chat_id)
 
 
-async def _launch_oreshnik(message: Message):
+async def _start_attack(message: Message, game: str):
     chat_id = message.chat.id
     async with async_session_maker() as session:
-        until = await DuelDAO(session).oreshnik_until(chat_id)
+        until = await DuelDAO(session).attack_cooldown_until(chat_id)
     if until and until > msk_now():
-        await message.reply(f"Перезарядка «Орешника» до {until:%H:%M:%S} МСК.")
+        await message.reply(f"Перезарядка «Орешника» и «Кракена» до {until:%H:%M:%S} МСК.")
         return
 
     await flush_stats()
     async with async_session_maker() as session:
-        candidates = await DuelDAO(session).oreshnik_candidates(chat_id)
+        candidates = await DuelDAO(session).attack_candidates(chat_id)
     try:
         bot_member = await message.bot.get_chat_member(chat_id, message.bot.id)
         if not getattr(bot_member, "can_delete_messages", False):
             await message.reply("Для запуска мне нужно право удалять сообщения.")
             return
-        targets = await _oreshnik_targets(message, candidates)
+        targets = await _attack_targets(message, candidates)
     except TelegramAPIError:
         await message.reply("Не удалось проверить участников. Попробуй позже.")
         return
-    if len(targets) < ORESHNIK_SIZE:
+    if len(targets) < GROUP_ATTACK_SIZE:
         await message.reply("Для запуска нужно 10 живых участников помимо тебя.")
         return
+    if game == "kraken":
+        await _launch_kraken(message, targets, candidates)
+    else:
+        await _launch_oreshnik(message, targets)
 
+
+async def _launch_oreshnik(message: Message, targets: list[tuple[int, str, str]]):
+    chat_id = message.chat.id
     await message.answer('Запуск системы "Орешник" 3...2...1...')
     await asyncio.sleep(3)
     await message.answer("Милана, стреляй!")
@@ -469,6 +503,51 @@ async def _launch_oreshnik(message: Message):
         async with async_session_maker() as session:
             await DuelDAO(session).cancel_oreshnik(chat_id, until, [uid for uid, _, _ in targets])
         raise
+
+
+async def _launch_kraken(
+    message: Message, targets: list[tuple[int, str, str]], candidates: set[int]
+):
+    for index, line in enumerate(KRAKEN_INTRO):
+        if index:
+            await asyncio.sleep(2)
+        await message.answer(line, parse_mode="HTML")
+
+    # Если за время игры кто-то вышел или уже получил мут, берём следующего.
+    chat_id = message.chat.id
+    ids = [uid for uid, _, _ in targets]
+    reserve = list(candidates.difference(ids, {message.from_user.id, message.bot.id}))
+    random.shuffle(reserve)
+    queue = iter(ids + reserve)
+    next_capture = monotonic() + KRAKEN_INTERVAL
+    for index in range(GROUP_ATTACK_SIZE):
+        # Не прибавляем к интервалу время запросов к Telegram.
+        await asyncio.sleep(max(0, next_capture - monotonic()))
+        next_capture = monotonic() + KRAKEN_INTERVAL
+        seconds = random.randint(10, 7200)
+        first = index == 0
+        for uid in queue:
+            target = await _attack_member(message, uid)
+            if target is None:
+                continue
+            async with async_session_maker() as session:
+                soul = await DuelDAO(session).kraken_capture(chat_id, target, seconds, first=first)
+            if soul is not None:
+                break
+        else:
+            await message.answer("Кракен скрылся в глубине. Больше некого утащить.")
+            return
+
+        try:
+            await message.answer(
+                f"🐙 Кракен утащил {_who(*target)} на {_left(timedelta(seconds=seconds))}!",
+                parse_mode="HTML",
+            )
+        except TelegramAPIError:
+            async with async_session_maker() as session:
+                await DuelDAO(session).cancel_kraken_capture(soul, first=first)
+            raise
+        wake_on_resurrection(soul.resurrect_at)
 
 
 @duel_router.message(FirstWords(*FLAG_UP_CMDS))

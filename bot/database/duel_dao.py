@@ -11,8 +11,8 @@ from utils.helpers import msk_now
 
 DEATH_TTL = timedelta(hours=1)
 FLAG_TTL = timedelta(days=3)
-ORESHNIK_TTL = timedelta(hours=2)
-ORESHNIK_SIZE = 10
+ATTACK_COOLDOWN = timedelta(hours=2)
+GROUP_ATTACK_SIZE = 10
 
 
 class DuelDAO:
@@ -56,11 +56,12 @@ class DuelDAO:
         await self.session.commit()
         return soul
 
-    async def oreshnik_until(self, chat_id: int) -> datetime | None:
+    async def attack_cooldown_until(self, chat_id: int) -> datetime | None:
+        """«Кракен» и «Орешник» используют прежнюю таблицу и один таймер."""
         cooldown = await self.session.get(OreshnikCooldown, chat_id)
         return cooldown.until if cooldown else None
 
-    async def oreshnik_candidates(self, chat_id: int) -> set[int]:
+    async def attack_candidates(self, chat_id: int) -> set[int]:
         """Писавшие в этом чате без игрового или модераторского мута."""
         query = select(MessageStat.user_id).distinct().where(
             MessageStat.chat_id == chat_id,
@@ -69,26 +70,32 @@ class DuelDAO:
         )
         return set((await self.session.scalars(query)).all())
 
+    async def _start_cooldown(self, chat_id: int, now: datetime) -> bool:
+        cooldown = await self.session.get(OreshnikCooldown, chat_id)
+        if cooldown and cooldown.until > now:
+            return False
+        until = now + ATTACK_COOLDOWN
+        if cooldown is None:
+            self.session.add(OreshnikCooldown(chat_id=chat_id, until=until))
+        else:
+            cooldown.until = until
+        return True
+
     async def launch_oreshnik(
         self, chat_id: int, targets: list[tuple[int, str, str]]
     ) -> datetime | None:
         """Проверить условия после отсчёта и записать весь залп одной транзакцией."""
         ids = {uid for uid, _, _ in targets}
-        if len(targets) != ORESHNIK_SIZE or len(ids) != ORESHNIK_SIZE:
+        if len(targets) != GROUP_ATTACK_SIZE or len(ids) != GROUP_ATTACK_SIZE:
             return None
         await self.session.execute(text("BEGIN IMMEDIATE"))
         now = msk_now()
-        cooldown = await self.session.get(OreshnikCooldown, chat_id)
-        if (cooldown and cooldown.until > now) or not ids.issubset(
-            await self.oreshnik_candidates(chat_id)
+        if not await self._start_cooldown(chat_id, now) or not ids.issubset(
+            await self.attack_candidates(chat_id)
         ):
             await self.session.rollback()
             return None
-        until = now + ORESHNIK_TTL
-        if cooldown is None:
-            self.session.add(OreshnikCooldown(chat_id=chat_id, until=until))
-        else:
-            cooldown.until = until
+        until = now + ATTACK_COOLDOWN
         self.session.add_all(
             DeadSoul(chat_id=chat_id, user_id=uid, username=tag, display=name,
                      dies_at=now, resurrect_at=until)
@@ -101,11 +108,41 @@ class DuelDAO:
         """При сбое объявления снять только муты и перезарядку этого залпа."""
         await self.session.execute(delete(DeadSoul).where(
             DeadSoul.chat_id == chat_id, DeadSoul.user_id.in_(ids),
-            DeadSoul.dies_at == until - ORESHNIK_TTL, DeadSoul.resurrect_at == until,
+            DeadSoul.dies_at == until - ATTACK_COOLDOWN, DeadSoul.resurrect_at == until,
         ))
         await self.session.execute(delete(OreshnikCooldown).where(
             OreshnikCooldown.chat_id == chat_id, OreshnikCooldown.until == until,
         ))
+        await self.session.commit()
+
+    async def kraken_capture(
+        self, chat_id: int, target: tuple[int, str, str], seconds: int, *, first: bool
+    ) -> DeadSoul | None:
+        """Начать перезарядку с первого захвата. Чужой мут не заменяем."""
+        uid, tag, display = target
+        await self.session.execute(text("BEGIN IMMEDIATE"))
+        now = msk_now()
+        if (await self.is_dead(chat_id, uid) or await self.session.get(AdminMute, uid)
+                or (first and not await self._start_cooldown(chat_id, now))):
+            await self.session.rollback()
+            return None
+        soul = DeadSoul(chat_id=chat_id, user_id=uid, username=tag, display=display,
+                        dies_at=now, resurrect_at=now + timedelta(seconds=seconds))
+        self.session.add(soul)
+        await self.session.commit()
+        return soul
+
+    async def cancel_kraken_capture(self, soul: DeadSoul, *, first: bool) -> None:
+        """Откатить только захват, о котором не удалось сообщить в чат."""
+        await self.session.execute(delete(DeadSoul).where(
+            DeadSoul.id == soul.id, DeadSoul.dies_at == soul.dies_at,
+            DeadSoul.resurrect_at == soul.resurrect_at,
+        ))
+        if first:
+            await self.session.execute(delete(OreshnikCooldown).where(
+                OreshnikCooldown.chat_id == soul.chat_id,
+                OreshnikCooldown.until == soul.dies_at + ATTACK_COOLDOWN,
+            ))
         await self.session.commit()
 
     async def revive_due(
