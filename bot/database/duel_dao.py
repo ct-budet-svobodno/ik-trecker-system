@@ -1,14 +1,18 @@
 """Запросы для дуэлей: смерти, флаги, воскрешения."""
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.duel_models import DeadSoul, DuelStat, MathStat, WhiteFlag
+from database.duel_models import DeadSoul, DuelStat, MathStat, OreshnikCooldown, WhiteFlag
+from database.mod_models import AdminMute
+from database.stats_models import MessageStat
 from utils.helpers import msk_now
 
 DEATH_TTL = timedelta(hours=1)
 FLAG_TTL = timedelta(days=3)
+ORESHNIK_TTL = timedelta(hours=2)
+ORESHNIK_SIZE = 10
 
 
 class DuelDAO:
@@ -45,18 +49,74 @@ class DuelDAO:
                 dies_at=now, resurrect_at=now + ttl,
             )
             self.session.add(soul)
-        else:
+        elif soul.resurrect_at < now + ttl:
+            # Таймер начатой раньше матдуэли не должен сокращать мут «Орешника».
             soul.dies_at = now
             soul.resurrect_at = now + ttl
         await self.session.commit()
         return soul
 
-    async def due_for_resurrection(
+    async def oreshnik_until(self, chat_id: int) -> datetime | None:
+        cooldown = await self.session.get(OreshnikCooldown, chat_id)
+        return cooldown.until if cooldown else None
+
+    async def oreshnik_candidates(self, chat_id: int) -> set[int]:
+        """Писавшие в этом чате без игрового или модераторского мута."""
+        query = select(MessageStat.user_id).distinct().where(
+            MessageStat.chat_id == chat_id,
+            MessageStat.user_id.not_in(select(DeadSoul.user_id).where(DeadSoul.chat_id == chat_id)),
+            MessageStat.user_id.not_in(select(AdminMute.user_id)),
+        )
+        return set((await self.session.scalars(query)).all())
+
+    async def launch_oreshnik(
+        self, chat_id: int, targets: list[tuple[int, str, str]]
+    ) -> datetime | None:
+        """Проверить условия после отсчёта и записать весь залп одной транзакцией."""
+        ids = {uid for uid, _, _ in targets}
+        if len(targets) != ORESHNIK_SIZE or len(ids) != ORESHNIK_SIZE:
+            return None
+        await self.session.execute(text("BEGIN IMMEDIATE"))
+        now = msk_now()
+        cooldown = await self.session.get(OreshnikCooldown, chat_id)
+        if (cooldown and cooldown.until > now) or not ids.issubset(
+            await self.oreshnik_candidates(chat_id)
+        ):
+            await self.session.rollback()
+            return None
+        until = now + ORESHNIK_TTL
+        if cooldown is None:
+            self.session.add(OreshnikCooldown(chat_id=chat_id, until=until))
+        else:
+            cooldown.until = until
+        self.session.add_all(
+            DeadSoul(chat_id=chat_id, user_id=uid, username=tag, display=name,
+                     dies_at=now, resurrect_at=until)
+            for uid, tag, name in targets
+        )
+        await self.session.commit()
+        return until
+
+    async def cancel_oreshnik(self, chat_id: int, until: datetime, ids: list[int]) -> None:
+        """При сбое объявления снять только муты и перезарядку этого залпа."""
+        await self.session.execute(delete(DeadSoul).where(
+            DeadSoul.chat_id == chat_id, DeadSoul.user_id.in_(ids),
+            DeadSoul.dies_at == until - ORESHNIK_TTL, DeadSoul.resurrect_at == until,
+        ))
+        await self.session.execute(delete(OreshnikCooldown).where(
+            OreshnikCooldown.chat_id == chat_id, OreshnikCooldown.until == until,
+        ))
+        await self.session.commit()
+
+    async def revive_due(
         self, now: datetime | None = None
     ) -> list[DeadSoul]:
+        """Снять истёкшие муты до отправки уведомлений, даже если Telegram недоступен."""
         now = now or msk_now()
-        query = select(DeadSoul).where(DeadSoul.resurrect_at <= now)
-        return list((await self.session.execute(query)).scalars().all())
+        query = delete(DeadSoul).where(DeadSoul.resurrect_at <= now).returning(DeadSoul)
+        revived = list((await self.session.scalars(query)).all())
+        await self.session.commit()
+        return revived
 
     async def list_dead(self, chat_id: int) -> list[DeadSoul]:
         """Все мёртвые чата — для !кладбище. Ближайшее воскрешение первым."""

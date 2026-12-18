@@ -6,6 +6,7 @@
 """
 import asyncio
 import logging
+from collections import defaultdict
 
 from aiogram import Bot
 
@@ -32,24 +33,26 @@ async def duel_tick(bot: Bot) -> tuple[int, int]:
     """Один проход: воскресить due, снести протухшие флаги.
     Возвращает (воскрешено, снято флагов) — удобно для тестов."""
     now = msk_now()
-    revived, expired = 0, 0
     async with async_session_maker() as session:
         dao = DuelDAO(session)
-        for soul in await dao.due_for_resurrection(now):
-            who = _who(soul.user_id, soul.username, soul.display)
-            try:
-                await bot.send_message(
-                    soul.chat_id,
-                    f"Возрадуемся! {who} воскрес!\nУдачи в следующий раз",
-                    parse_mode="HTML",
-                )
-            except Exception:
-                logger.exception("Не смог воскресить %s в чате %s", soul.user_id, soul.chat_id)
-                continue
-            await dao.revive(soul)
-            revived += 1
+        revived = await dao.revive_due(now)
         expired = await dao.expire_flags(now)
-    return revived, expired
+
+    # У всего залпа общее время воскрешения. Не шлём десять сообщений подряд.
+    groups = defaultdict(list)
+    for soul in revived:
+        groups[soul.chat_id, soul.resurrect_at].append(_who(soul.user_id, soul.username, soul.display))
+    for (chat_id, _), names in groups.items():
+        verb = "воскрес" if len(names) == 1 else "воскресли"
+        try:
+            await bot.send_message(
+                chat_id,
+                f"Возрадуемся! {', '.join(names)} {verb}!\nУдачи в следующий раз",
+                parse_mode="HTML",
+            )
+        except Exception:
+            logger.exception("Не смог объявить воскрешение в чате %s", chat_id)
+    return len(revived), expired
 
 
 async def duel_worker(bot: Bot) -> None:

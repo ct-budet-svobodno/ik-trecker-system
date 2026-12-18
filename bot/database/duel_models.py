@@ -32,6 +32,15 @@ class DeadSoul(Base):
     resurrect_at: Mapped[datetime] = mapped_column(DateTime)
 
 
+class OreshnikCooldown(Base):
+    """Один общий срок перезарядки на чат, в том числе после перезапуска."""
+
+    __tablename__ = "oreshnik_cooldown"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    until: Mapped[datetime] = mapped_column(DateTime)
+
+
 class WhiteFlag(Base):
     """Белый флаг: защита от дуэлей. Протухает сам через 3 дня."""
 

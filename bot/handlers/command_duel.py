@@ -9,6 +9,7 @@
 !рулетка — шанс 1 к 6 умереть на час.
 !шальная — пуля наугад в случайного писавшего: шанс 1 к 2 попасть, флаг
 не спасает (это же рикошет, а не дуэль). В статистику дуэлей не пишем.
+!орешник — раз в два часа десять случайных участников молчат два часа.
 """
 import asyncio
 import html
@@ -16,11 +17,12 @@ import random
 from dataclasses import dataclass
 from time import monotonic
 
-from aiogram import Router
+from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNotFound
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
 
-from database.duel_dao import DuelDAO, FLAG_TTL
+from database.duel_dao import DuelDAO, FLAG_TTL, ORESHNIK_SIZE
 from database.engine import async_session_maker
 from database.feature_dao import feature_off_text, feature_on
 from database.stats_dao import StatsDAO
@@ -69,6 +71,7 @@ SHALNAYA_HIT_CHANCE = 3 / 4
 # Шальная — штука громкая, поэтому не чаще раза в 15 минут на чат.
 SHALNAYA_COOLDOWN_SECONDS = 15 * 60
 _last_shalnaya: dict[int, float] = {}
+_oreshnik_running: set[int] = set()
 
 GROUP_ONLY = "Эта команда для группового чата — дуэли во флуде 🙂"
 BOT_DUEL_TEXT = "Тишь-тишь, молодёжь"
@@ -377,6 +380,95 @@ async def shalnaya_cmd(message: Message):
         f"🔫 {_who(*shooter)} жмёт на курок… {_who(*victim)}, фух, повезло...",
         parse_mode="HTML",
     )
+
+
+async def _oreshnik_targets(message: Message, candidates: set[int]) -> list[tuple[int, str, str]]:
+    """Проверяем только до десятого участника. Из старой статистики люди могли уйти."""
+    ids = list(candidates - {message.from_user.id, message.bot.id})
+    if len(ids) < ORESHNIK_SIZE:
+        return []
+    random.shuffle(ids)
+    targets = []
+    for uid in ids:
+        try:
+            member = await message.bot.get_chat_member(message.chat.id, uid)
+        except (TelegramBadRequest, TelegramNotFound):
+            continue
+        if member.user.is_bot or member.status in ("left", "kicked"):
+            continue
+        if member.status == "restricted" and not (member.is_member and member.can_send_messages):
+            continue
+        targets.append(_me(member.user))
+        if len(targets) == ORESHNIK_SIZE:
+            break
+    return targets
+
+
+@duel_router.message(F.text.strip().lower() == "!орешник")
+async def oreshnik_cmd(message: Message):
+    if not _is_group(message):
+        await message.reply(GROUP_ONLY)
+        return
+    if (not message.from_user or message.from_user.is_bot or message.sender_chat
+            or message.forward_origin):
+        return
+    if not await feature_on("oreshnik"):
+        await message.reply(await feature_off_text("oreshnik"))
+        return
+    chat_id = message.chat.id
+    if chat_id in _oreshnik_running:
+        await message.reply("Запуск уже идёт.")
+        return
+    _oreshnik_running.add(chat_id)
+    try:
+        await _launch_oreshnik(message)
+    finally:
+        _oreshnik_running.discard(chat_id)
+
+
+async def _launch_oreshnik(message: Message):
+    chat_id = message.chat.id
+    async with async_session_maker() as session:
+        until = await DuelDAO(session).oreshnik_until(chat_id)
+    if until and until > msk_now():
+        await message.reply(f"Перезарядка «Орешника» до {until:%H:%M:%S} МСК.")
+        return
+
+    await flush_stats()
+    async with async_session_maker() as session:
+        candidates = await DuelDAO(session).oreshnik_candidates(chat_id)
+    try:
+        bot_member = await message.bot.get_chat_member(chat_id, message.bot.id)
+        if not getattr(bot_member, "can_delete_messages", False):
+            await message.reply("Для запуска мне нужно право удалять сообщения.")
+            return
+        targets = await _oreshnik_targets(message, candidates)
+    except TelegramAPIError:
+        await message.reply("Не удалось проверить участников. Попробуй позже.")
+        return
+    if len(targets) < ORESHNIK_SIZE:
+        await message.reply("Для запуска нужно 10 живых участников помимо тебя.")
+        return
+
+    await message.answer('Запуск системы "Орешник" 3...2...1...')
+    await asyncio.sleep(3)
+    await message.answer("Милана, стреляй!")
+    await asyncio.sleep(1)
+    async with async_session_maker() as session:
+        until = await DuelDAO(session).launch_oreshnik(chat_id, targets)
+    if until is None:
+        await message.answer("Запуск отменён — состав участников или время перезарядки изменились.")
+        return
+    names = ", ".join(_who(*target) for target in targets)
+    try:
+        await message.answer(
+            f"{names} попали под удар ракеты, воскрешение наступит через 2 часа",
+            parse_mode="HTML",
+        )
+    except TelegramAPIError:
+        async with async_session_maker() as session:
+            await DuelDAO(session).cancel_oreshnik(chat_id, until, [uid for uid, _, _ in targets])
+        raise
 
 
 @duel_router.message(FirstWords(*FLAG_UP_CMDS))
