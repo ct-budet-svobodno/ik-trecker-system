@@ -20,8 +20,11 @@ FLAGS: dict[str, tuple[str, str]] = {
     "quotes": ("Цитаты", "Такое лучше просто запомнить, сегодня без записей"),
 }
 
-# Какие сеем выключенными при первом появлении. Остальные новые — включёнными.
-DEFAULT_OFF = set(FLAGS) - {"oreshnik", "kraken"}
+# Какие сеем выключенными при первом появлении. Новые фичи — все выключены.
+DEFAULT_OFF = set(FLAGS)
+
+# Выключены принудительно: гасим при старте, даже если в базе флаг был включён.
+FORCED_OFF = {"oreshnik", "kraken"}
 
 
 class FeatureDAO:
@@ -60,12 +63,15 @@ async def feature_off_text(name: str) -> str:
 
 
 async def ensure_defaults() -> None:
-    """Первый запуск и новые ключи: отсутствующие сеем (выключенными —
-    только из DEFAULT_OFF, остальные включёнными). Существующие и ручные
-    тумблеры не трогаем, рестарты не сбрасывают."""
+    """Первый запуск и новые ключи: отсутствующие сеем выключенными (DEFAULT_OFF).
+    Принудительно выключенные (FORCED_OFF) гасим, даже если в базе они уже были
+    включены. Остальные существующие и ручные тумблеры не трогаем, рестарты
+    их не сбрасывают."""
     async with async_session_maker() as session:
         dao = FeatureDAO(session)
         states = await dao.all_states()
         for name in FLAGS:
-            if name not in states:
+            if name in FORCED_OFF and states.get(name) is not False:
+                await dao.set(name, False)
+            elif name not in states:
                 await dao.set(name, name not in DEFAULT_OFF)

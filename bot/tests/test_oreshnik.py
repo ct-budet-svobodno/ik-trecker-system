@@ -48,6 +48,11 @@ class GroupAttackTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(duel, "flush_stats", AsyncMock()))
         self.enterContext(patch.object(duel, "asyncio", SimpleNamespace(sleep=AsyncMock())))
         await feature_dao.ensure_defaults()
+        # По умолчанию атаки выключены; механику проверяем с включёнными флагами.
+        async with self.maker() as session:
+            dao = feature_dao.FeatureDAO(session)
+            await dao.set("oreshnik", True)
+            await dao.set("kraken", True)
         now = msk_now()
         async with self.maker() as session:
             await StatsDAO(session).bump({
@@ -311,3 +316,39 @@ class GroupAttackTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(duel_scheduler._wake.wait(), timeout=1)
             self.assertEqual(await duel_scheduler.duel_tick(bot), (1, 0))
         self.assertIn("@user1 воскрес!", bot.send_message.await_args.args[1])
+
+
+class GroupAttackFeatureFlagTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        self.maker = async_sessionmaker(engine, expire_on_commit=False)
+        for module in (duel, feature_dao):
+            self.enterContext(patch.object(module, "async_session_maker", self.maker))
+
+    async def test_oreshnik_and_kraken_off_by_default_and_forced_off(self):
+        await feature_dao.ensure_defaults()
+        async with self.maker() as session:
+            dao = feature_dao.FeatureDAO(session)
+            self.assertFalse(await dao.is_on("oreshnik"))
+            self.assertFalse(await dao.is_on("kraken"))
+            # Старая база: флаги уже включены, ручной тумблер другой фичи — тоже.
+            await dao.set("oreshnik", True)
+            await dao.set("kraken", True)
+            await dao.set("duel", True)
+        await feature_dao.ensure_defaults()
+        async with self.maker() as session:
+            dao = feature_dao.FeatureDAO(session)
+            self.assertFalse(await dao.is_on("oreshnik"))
+            self.assertFalse(await dao.is_on("kraken"))
+            self.assertTrue(await dao.is_on("duel"))
+        msg = command()
+        await duel.oreshnik_cmd(msg)
+        msg.reply.assert_awaited_once_with("Запуск «Орешника» отключён.")
+        msg.bot.get_chat_member.assert_not_awaited()
+        msg = command()
+        await duel.kraken_cmd(msg)
+        msg.reply.assert_awaited_once_with("Кракен спит.")
+        msg.bot.get_chat_member.assert_not_awaited()
