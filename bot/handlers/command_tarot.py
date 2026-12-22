@@ -6,7 +6,8 @@ from datetime import date
 from pathlib import Path
 
 from aiogram import Router, F
-from aiogram.types import Message
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import FSInputFile, Message
 
 from utils.format import DIVIDER, rating_short
 from utils.helpers import moscow_today
@@ -21,6 +22,18 @@ CMD = "!расклад"
 _CARDS_PATH = Path(__file__).with_name("tarot_cards.json")
 with _CARDS_PATH.open(encoding="utf-8") as _f:
     CARDS = json.load(_f)
+
+# Картинки карт — bot/assets/tarot/, пути в tarot_cards.json от корня bot/.
+_BOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def _card_image(card: dict) -> Path | None:
+    """Путь к картинке карты, если она есть в assets."""
+    rel = card.get("image")
+    if not rel:
+        return None
+    path = _BOT_DIR / rel
+    return path if path.is_file() else None
 
 
 def _pick_card_for(user_id: int, day: date) -> dict:
@@ -78,4 +91,13 @@ async def tarot_cmd(message: Message):
         return
     today = moscow_today()
     card = _pick_card_for(user.id, today)
-    await message.answer(_format_card(card, today), parse_mode="HTML")
+    text = _format_card(card, today)
+    image = _card_image(card)
+    if image is not None:
+        try:
+            # Текст карты (~550 символов) укладывается в лимит подписи к фото (1024).
+            await message.answer_photo(FSInputFile(image), caption=text, parse_mode="HTML")
+            return
+        except TelegramAPIError:
+            pass
+    await message.answer(text, parse_mode="HTML")
