@@ -1,7 +1,7 @@
 from aiogram import Router, F
 from aiogram.types import Message
 
-from handlers.command_admin import can_game_mute, can_post_to_flood, is_admin
+from handlers.command_admin import GAME_MUTE_HELP, can_game_mute, can_post_to_flood, is_admin
 from handlers.command_mod import is_mod
 
 help_router = Router()
@@ -90,9 +90,9 @@ ver (12.11.11.56)
 """
 
 
-ADMIN_HELP = """🛠 <b>Только для админов:</b>
-<code>!админка</code> — импорт и экспорт Excel, привязки Telegram
-<code>!id</code> — узнать свой telegram id"""
+ADMIN_HELP = """🛠 <b>Админам</b>
+<code>!админка</code> — Excel и привязки Telegram
+<code>!id</code> — свой Telegram ID"""
 
 
 MOD_HELP = """🔇 <b>Модерация:</b>
@@ -111,11 +111,11 @@ async def with_admin_block(text: str, message: Message) -> str:
         return text
     text = f"{text}\n\n{ADMIN_HELP}"
     if await can_game_mute(message.from_user.id):
-        text += "\n<code>!мут</code> / <code>!анмут</code> — игровой мут на час или снятие в группе, ответом или по @нику"
+        text += f"\n{GAME_MUTE_HELP}"
     if can_post_to_flood(message.from_user):
         text += (
-            "\n<code>!чат текст</code> — написать во флуд ИК от лица бота"
-            "\n<code>!чат ссылка текст</code> — ответить по ссылке"
+            "\n<code>!чат текст</code> — во флуд ИК от лица бота"
+            "\n<code>!чат ссылка текст</code> — ответ по ссылке"
         )
     return text
 

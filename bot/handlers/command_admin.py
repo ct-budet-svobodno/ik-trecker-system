@@ -461,6 +461,13 @@ async def cb_apply_drop(call: CallbackQuery, state: FSMContext):
 
 # ─────────────────────────── игровые муты ───────────────────────────
 
+GAME_MUTE_HELP = (
+    "<code>!мут</code> — час молчания, как при проигрыше в дуэли\n"
+    "<code>!анмут</code> — снимает мут после дуэли, рулетки, других игр или <code>!мут</code>\n"
+    "В группе — ответом на сообщение или по @нику."
+)
+
+
 async def _game_target(message: Message, tag: str) -> User | None:
     reply = message.reply_to_message
     if reply:
@@ -700,8 +707,10 @@ async def _game_mutes_screen(call: CallbackQuery) -> None:
 
     lines = [
         "🔇 <b>Игровые муты</b>", DIVIDER,
-        "Выбери, кому разрешить <code>!мут</code> и <code>!анмут</code> в группах.",
-        "Обе команды работают даже после проигрыша в дуэли.",
+        GAME_MUTE_HELP,
+        "Обе команды действуют в той группе, где их вызвали. Ограничения из <code>!модерация</code> сохраняются.",
+        "",
+        "Выбери, кому разрешить обе команды даже во время собственного игрового мута.",
         "",
     ]
     rows = []

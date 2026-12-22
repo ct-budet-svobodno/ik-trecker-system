@@ -1,4 +1,5 @@
 import os
+import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -152,7 +153,10 @@ class OwnerGameMuteTests(unittest.IsolatedAsyncioTestCase):
             text = await command_help.with_admin_block("Помощь", self.message("!помощь", sender, chat))
             self.assertNotIn("!мут", text)
         await command_help.help_cmd(self.message("!помощь", chat=42))
-        self.assertIn("!анмут", self.api.await_args.args[0].text)
+        text = self.api.await_args.args[0].text
+        self.assertIn("как при проигрыше в дуэли", text)
+        self.assertIn("снимает мут после дуэли, рулетки", text)
+        self.assertLessEqual(len(re.sub(r"<[^>]*>", "", text).encode("utf-16-le")) // 2, 4096)
 
     async def click(self, data, sender=42, chat=42):
         call = CallbackQuery.model_validate({
@@ -172,12 +176,13 @@ class OwnerGameMuteTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.bot, "get_chat", return_value=SimpleNamespace(username="admin77")):
             await self.click("ad:admins")
             await self.click(button("🔇 Игровые муты"))
+            self.assertIn(command_admin.GAME_MUTE_HELP, self.api.await_args.args[0].text)
             await self.click(button("Выдать · @admin77"))
             revoke = button("Отозвать · @admin77")
             self.assertTrue(await command_admin.can_game_mute(77))
             dm = self.message("!помощь", sender=77, chat=77)
             help_text = await command_help.with_admin_block("Помощь", dm)
-            self.assertIn("!мут", help_text)
+            self.assertIn(command_admin.GAME_MUTE_HELP, help_text)
             self.assertNotIn("!чат", help_text)
             self.assertNotIn("!мут", await command_help.with_admin_block(
                 "Помощь", self.message("!помощь", sender=77)
