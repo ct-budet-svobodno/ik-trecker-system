@@ -1,9 +1,8 @@
 from aiogram import Router, F
 from aiogram.types import Message
 
-from handlers.command_admin import can_post_to_flood, is_admin
+from handlers.command_admin import can_game_mute, can_post_to_flood, is_admin
 from handlers.command_mod import is_mod
-from utils.owner import owner_id
 
 help_router = Router()
 
@@ -111,7 +110,7 @@ async def with_admin_block(text: str, message: Message) -> str:
     if not await is_admin(message.from_user.id):
         return text
     text = f"{text}\n\n{ADMIN_HELP}"
-    if message.from_user.id == owner_id():
+    if await can_game_mute(message.from_user.id):
         text += "\n<code>!мут</code> / <code>!анмут</code> — игровой мут на час или снятие в группе, ответом или по @нику"
     if can_post_to_flood(message.from_user):
         text += (

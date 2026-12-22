@@ -15,11 +15,11 @@ def owner_id() -> int | None:
         return None
 
 
-def owner_game_command(message: Message) -> bool:
+def is_game_mute_command(message: Message) -> bool:
+    """Проверка формата. Право отправителя проверяет AdminDAO.can_game_mute."""
     return bool(
         message.chat.type in ("group", "supergroup")
         and message.from_user and not message.from_user.is_bot
-        and message.from_user.id == owner_id()
         and not message.sender_chat and not message.forward_origin
         and re.fullmatch(r"!(?:мут|анмут)(?:\s+@[a-zA-Z0-9_]{1,32})?",
                          (message.text or "").strip().casefold())

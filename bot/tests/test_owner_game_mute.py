@@ -5,9 +5,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot
-from aiogram.types import Message, User
+from aiogram.types import CallbackQuery, Message, User
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from database import engine as db
+from database.admin_dao import AdminDAO
 from database.admin_models import BotAdmin
 from database.duel_dao import DuelDAO
 from database.mod_dao import MuteDAO
@@ -84,7 +86,7 @@ class OwnerGameMuteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await duel_scheduler.duel_tick(self.bot), (1, 0))
         self.assertIn("@SomeUser воскрес", self.api.await_args.args[0].text)
 
-    async def test_only_owner_direct_group_message_can_act(self):
+    async def test_only_owner_has_access_by_default_and_forwarding_is_blocked(self):
         for msg in (
             self.message("!мут", sender=77, reply=self.user),
             self.message("!мут", sender=99, reply=self.user),
@@ -145,9 +147,113 @@ class OwnerGameMuteTests(unittest.IsolatedAsyncioTestCase):
         await middleware(handler, self.message("!анмут @SomeUser"), {})
         self.assertEqual(handler.await_count, 2)
 
-    async def test_help_only_in_owner_dm(self):
+    async def test_help_only_in_owner_dm_by_default(self):
         for chat, sender in ((-100, 42), (77, 77)):
             text = await command_help.with_admin_block("Помощь", self.message("!помощь", sender, chat))
             self.assertNotIn("!мут", text)
         await command_help.help_cmd(self.message("!помощь", chat=42))
         self.assertIn("!анмут", self.api.await_args.args[0].text)
+
+    async def click(self, data, sender=42, chat=42):
+        call = CallbackQuery.model_validate({
+            "id": "test", "chat_instance": "test", "data": data,
+            "from": {"id": sender, "first_name": "Admin", "is_bot": False},
+            "message": self.message("Админы", chat=chat),
+        }, context={"bot": self.bot})
+        await command_admin.admin_router.propagate_event(
+            "callback_query", call, bot=self.bot, state=AsyncMock(), raw_state=None,
+        )
+
+    async def test_owner_can_grant_and_revoke_from_private_panel(self):
+        def button(label):
+            kb = self.api.await_args.args[0].reply_markup
+            return next(b.callback_data for row in kb.inline_keyboard for b in row if b.text == label)
+
+        with patch.object(self.bot, "get_chat", return_value=SimpleNamespace(username="admin77")):
+            await self.click("ad:admins")
+            await self.click(button("🔇 Игровые муты"))
+            await self.click(button("Выдать · @admin77"))
+            revoke = button("Отозвать · @admin77")
+            self.assertTrue(await command_admin.can_game_mute(77))
+            dm = self.message("!помощь", sender=77, chat=77)
+            help_text = await command_help.with_admin_block("Помощь", dm)
+            self.assertIn("!мут", help_text)
+            self.assertNotIn("!чат", help_text)
+            self.assertNotIn("!мут", await command_help.with_admin_block(
+                "Помощь", self.message("!помощь", sender=77)
+            ))
+            await self.dispatch(self.message("!мут", sender=77, reply=self.user))
+            async with self.maker() as session:
+                self.assertIsNotNone(await DuelDAO(session).is_dead(-100, 17))
+            await self.dispatch(self.message("!анмут @SomeUser", sender=77))
+            async with self.maker() as session:
+                self.assertIsNone(await DuelDAO(session).is_dead(-100, 17))
+            await self.click(revoke)
+            self.assertFalse(await command_admin.can_game_mute(77))
+            self.assertNotIn("!мут", await command_help.with_admin_block("Помощь", dm))
+            self.api.reset_mock()
+            await self.dispatch(self.message("!мут", sender=77, reply=self.user))
+            self.api.assert_not_awaited()
+
+    async def test_grants_require_owner_private_panel_and_active_admin(self):
+        await self.click("ad:gm:77:1", sender=77, chat=77)
+        await self.click("ad:gm:77:1", chat=-100)
+        self.api.assert_not_awaited()
+        self.assertFalse(await command_admin.can_game_mute(77))
+        await self.click("ad:gm:99:1")
+        self.assertFalse(await command_admin.is_admin(99))
+        await self.click("ad:gm:42:0")
+        self.assertTrue(await command_admin.can_game_mute(42))
+        async with self.maker() as session:
+            dao = AdminDAO(session)
+            await dao.add(88, "other", "", 42)
+            await dao.set_game_mute(77, True)
+        await self.click("ad:gm:88:1", sender=77, chat=77)
+        self.assertFalse(await command_admin.can_game_mute(88))
+        async with self.maker() as session:
+            dao = AdminDAO(session)
+            await dao.remove(77)
+            self.assertFalse(await dao.can_game_mute(77))
+            await dao.add(77, "admin77", "", 42)
+            self.assertFalse(await dao.can_game_mute(77))
+
+    async def test_granted_commands_bypass_only_game_mute_until_revoked(self):
+        async with self.maker() as session:
+            await DuelDAO(session).kill(-100, 77, "admin77", "Админ")
+            await AdminDAO(session).set_game_mute(77, True)
+        handler = AsyncMock()
+        middleware = dead_mute.DeadMuteMiddleware()
+        command = self.message("!анмут @SomeUser", sender=77)
+        await middleware(handler, command, {})
+        await middleware(handler, self.message("текст", sender=77), {})
+        handler.assert_awaited_once()
+        async with self.maker() as session:
+            await MuteDAO(session).mute(77, "", "", None, 42)
+        await middleware(handler, command, {})
+        handler.assert_awaited_once()
+        async with self.maker() as session:
+            await MuteDAO(session).unmute(77)
+            await AdminDAO(session).set_game_mute(77, False)
+        await middleware(handler, command, {})
+        handler.assert_awaited_once()
+
+    async def test_upgrade_existing_admins_once_and_preserve_grants_on_restart(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql(
+                "CREATE TABLE bot_admins (tg_id BIGINT PRIMARY KEY, username VARCHAR, "
+                "title VARCHAR, added_by BIGINT, added_at DATETIME)"
+            )
+            await conn.exec_driver_sql("INSERT INTO bot_admins (tg_id) VALUES (77)")
+        with patch.object(db, "engine", engine):
+            await db.init_db()
+            async with maker() as session:
+                dao = AdminDAO(session)
+                self.assertTrue(await dao.exists(77))
+                self.assertFalse(await dao.can_game_mute(77))
+                self.assertTrue(await dao.set_game_mute(77, True))
+            await db.init_db()
+            async with maker() as session:
+                self.assertTrue(await AdminDAO(session).can_game_mute(77))

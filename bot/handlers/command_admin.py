@@ -40,7 +40,7 @@ from database.stats_dao import StatsDAO
 from utils.format import DIVIDER
 from middlewares.message_counter import flush_stats
 from utils.helpers import first_last, moscow_today, msk_now
-from utils.owner import owner_game_command, owner_id
+from utils.owner import is_game_mute_command, owner_id
 from utils.roster_excel import build_workbook, parse_workbook
 from utils.stats import plural
 
@@ -490,9 +490,16 @@ async def _game_target(message: Message, tag: str) -> User | None:
     return member.user
 
 
-@admin_router.message(owner_game_command)
+async def can_game_mute(tg_id: int) -> bool:
+    async with async_session_maker() as session:
+        return await AdminDAO(session).can_game_mute(tg_id)
+
+
+@admin_router.message(is_game_mute_command)
 async def game_mute(message: Message):
     """Мут в текущем чате без изменения статистики дуэлей и теневой модерации."""
+    if not await can_game_mute(message.from_user.id):
+        return
     command, *args = message.text.casefold().split()
     mute = command == "!мут"
     chat_id = message.chat.id
@@ -513,6 +520,9 @@ async def game_mute(message: Message):
     who = (f"@{user.username}" if user.username else
            f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>')
     async with async_session_maker() as session:
+        # Пока Telegram проверял участника, владелец мог отозвать доступ.
+        if not await AdminDAO(session).can_game_mute(message.from_user.id):
+            return
         dao = DuelDAO(session)
         if mute:
             soul = await dao.kill(chat_id, user.id, user.username or "", user.full_name)
@@ -679,8 +689,56 @@ async def _admins_screen(target: CallbackQuery) -> None:
         lines.append("<i>Доступ включится сам, когда человек напишет боту.</i>")
 
     rows.append([_btn("➕ Добавить", "add")])
+    rows.append([_btn("🔇 Игровые муты", "game_mutes")])
     rows.append([_btn("↩️ В панель", "panel")])
     await _paint(target, "\n".join(lines), _kb(*rows))
+
+
+async def _game_mutes_screen(call: CallbackQuery) -> None:
+    async with async_session_maker() as session:
+        admins = await AdminDAO(session).all()
+
+    lines = [
+        "🔇 <b>Игровые муты</b>", DIVIDER,
+        "Выбери, кому разрешить <code>!мут</code> и <code>!анмут</code> в группах.",
+        "Обе команды работают даже после проигрыша в дуэли.",
+        "",
+    ]
+    rows = []
+    for admin in admins:
+        if admin.tg_id == owner_id():
+            continue
+        who = await _who(call.bot, admin.tg_id, admin.username)
+        label = who if who.startswith("@") else str(admin.tg_id)
+        mark, action = ("✅", "Отозвать") if admin.game_mute else ("❌", "Выдать")
+        lines.append(f"{mark} {who}")
+        rows.append([_btn(f"{action} · {label}", f"gm:{admin.tg_id}:{int(not admin.game_mute)}")])
+    if not rows:
+        lines.append("Сначала добавь администратора. Если он в очереди, дождись его входа в бота.")
+    rows.append([_btn("↩️ К админам", "admins")])
+    await _paint(call, "\n".join(lines), _kb(*rows))
+
+
+@admin_router.callback_query(F.data == f"{CB}:game_mutes", OwnerOnly())
+async def cb_game_mutes(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.answer()
+    await _game_mutes_screen(call)
+
+
+@admin_router.callback_query(F.data.regexp(r"^ad:gm:[1-9][0-9]{0,15}:[01]$"), OwnerOnly())
+async def cb_game_mute_access(call: CallbackQuery):
+    _, _, raw_id, value = call.data.split(":")
+    tg_id, enabled = int(raw_id), value == "1"
+    async with async_session_maker() as session:
+        changed = await AdminDAO(session).set_game_mute(tg_id, enabled)
+    if not changed:
+        await call.answer("Доступ не изменён. Открой список заново.")
+        return
+    await call.answer("Доступ выдан" if enabled else "Доступ отозван")
+    logger.info("Владелец %s изменил доступ к игровым мутам для %s: %s",
+                call.from_user.id, tg_id, enabled)
+    await _game_mutes_screen(call)
 
 
 async def _features_screen(target: CallbackQuery) -> None:

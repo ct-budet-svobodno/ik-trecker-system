@@ -99,7 +99,9 @@ class FloodChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.await_args_list[0].args[0].chat_id, -100456)
 
     async def test_help_only_shows_command_to_named_owner_in_private_chat(self):
-        with patch("handlers.command_help.is_admin", AsyncMock(return_value=True)):
+        with patch("handlers.command_help.is_admin", AsyncMock(return_value=True)), patch(
+            "handlers.command_help.can_game_mute", AsyncMock(return_value=False)
+        ):
             self.assertIn("!чат", await with_admin_block("Справка", self.message()))
             self.assertNotIn("!чат", await with_admin_block("Справка", self.message(user_id=99)))
             self.assertNotIn("!чат", await with_admin_block("Справка", self.message(group=True)))

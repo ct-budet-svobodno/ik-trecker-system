@@ -30,6 +30,12 @@ async def init_db():
             await conn.exec_driver_sql("ALTER TABLE activists ADD COLUMN faculty VARCHAR(16)")
         if "education" not in names:
             await conn.exec_driver_sql("ALTER TABLE activists ADD COLUMN education JSON")
+        admins = await conn.exec_driver_sql("PRAGMA table_info(bot_admins)")
+        admin_columns = {row[1] for row in admins}
+        if admin_columns and "game_mute" not in admin_columns:
+            await conn.exec_driver_sql(
+                "ALTER TABLE bot_admins ADD COLUMN game_mute BOOLEAN NOT NULL DEFAULT 0"
+            )
 
 
 async def close_db():

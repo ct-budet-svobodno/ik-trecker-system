@@ -2,13 +2,14 @@
 import re
 from datetime import datetime
 
-from sqlalchemy import delete as sa_delete, func, select
+from sqlalchemy import delete as sa_delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.admin_models import BotAdmin, PendingAdmin
 from database.models import Activists
 from database.profile_models import ActivistLink
 from utils.helpers import MSK, moscow_today
+from utils.owner import owner_id
 from utils.roster_excel import COLUMNS, EDUCATION_COLUMNS, READ_ONLY
 from utils.study_groups import legacy_education
 
@@ -32,6 +33,24 @@ class AdminDAO:
 
     async def exists(self, tg_id: int) -> bool:
         return await self.session.get(BotAdmin, tg_id) is not None
+
+    async def can_game_mute(self, tg_id: int) -> bool:
+        if tg_id == owner_id():
+            return True
+        admin = await self.session.get(BotAdmin, tg_id)
+        return bool(admin and admin.game_mute)
+
+    async def set_game_mute(self, tg_id: int, enabled: bool) -> bool:
+        """Меняем право только у действующего админа, не создавая новую запись."""
+        if tg_id == owner_id():
+            return False
+        result = await self.session.execute(
+            update(BotAdmin)
+            .where(BotAdmin.tg_id == tg_id, BotAdmin.game_mute != enabled)
+            .values(game_mute=enabled)
+        )
+        await self.session.commit()
+        return bool(result.rowcount)
 
     async def add(self, tg_id: int, username: str | None, title: str, added_by: int) -> bool:
         """False — если такой админ уже есть."""

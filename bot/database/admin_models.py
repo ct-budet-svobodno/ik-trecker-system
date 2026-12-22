@@ -6,7 +6,7 @@
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, String
+from sqlalchemy import BigInteger, Boolean, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.models import Base
@@ -20,6 +20,7 @@ class BotAdmin(Base):
     title: Mapped[str] = mapped_column(String, default="")
     added_by: Mapped[int] = mapped_column(BigInteger)
     added_at: Mapped[datetime] = mapped_column(DateTime)
+    game_mute: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class PendingAdmin(Base):
