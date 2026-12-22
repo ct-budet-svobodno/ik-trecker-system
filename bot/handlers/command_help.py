@@ -3,6 +3,7 @@ from aiogram.types import Message
 
 from handlers.command_admin import can_post_to_flood, is_admin
 from handlers.command_mod import is_mod
+from utils.owner import owner_id
 
 help_router = Router()
 
@@ -91,7 +92,7 @@ ver (12.11.11.56)
 
 
 ADMIN_HELP = """🛠 <b>Только для админов:</b>
-<code>!админка</code> — состав в Excel: выгрузить, поправить, залить обратно; кто привязал телеграм
+<code>!админка</code> — импорт и экспорт Excel, привязки Telegram
 <code>!id</code> — узнать свой telegram id"""
 
 
@@ -110,10 +111,12 @@ async def with_admin_block(text: str, message: Message) -> str:
     if not await is_admin(message.from_user.id):
         return text
     text = f"{text}\n\n{ADMIN_HELP}"
+    if message.from_user.id == owner_id():
+        text += "\n<code>!мут</code> / <code>!анмут</code> — игровой мут на час или снятие в группе, ответом или по @нику"
     if can_post_to_flood(message.from_user):
         text += (
-            "\n<code>!чат текст</code> — отправить сообщение во флуд ИК от лица бота"
-            "\n<code>!чат ссылка текст</code> — ответить на сообщение по ссылке из флуда"
+            "\n<code>!чат текст</code> — написать во флуд ИК от лица бота"
+            "\n<code>!чат ссылка текст</code> — ответить по ссылке"
         )
     return text
 

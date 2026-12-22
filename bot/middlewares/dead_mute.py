@@ -20,6 +20,7 @@ from database.duel_dao import DuelDAO
 from database.engine import async_session_maker
 from database.mod_dao import MuteDAO
 from utils.helpers import msk_now
+from utils.owner import owner_game_command
 
 
 class DeadMuteMiddleware(BaseMiddleware):
@@ -32,7 +33,8 @@ class DeadMuteMiddleware(BaseMiddleware):
             async with async_session_maker() as session:
                 soul = await DuelDAO(session).is_dead(event.chat.id, event.from_user.id)
                 silenced = (
-                    (soul is not None and soul.resurrect_at > msk_now())
+                    (soul is not None and soul.resurrect_at > msk_now()
+                     and not owner_game_command(event))
                     or await MuteDAO(session).is_muted(event.from_user.id) is not None
                 )
             if silenced:

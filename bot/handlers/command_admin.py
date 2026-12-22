@@ -31,13 +31,16 @@ from aiogram.types import (
 
 from database.admin_dao import AdminDAO, PendingDAO, RosterDAO
 from database.duel_dao import DuelDAO
+from database.duel_models import DeadSoul
 from database.models import Activists
 from database.profile_models import ActivistLink
 from sqlalchemy import func, select
 from database.engine import async_session_maker
 from database.stats_dao import StatsDAO
 from utils.format import DIVIDER
-from utils.helpers import first_last, moscow_today
+from middlewares.message_counter import flush_stats
+from utils.helpers import first_last, moscow_today, msk_now
+from utils.owner import owner_game_command, owner_id
 from utils.roster_excel import build_workbook, parse_workbook
 from utils.stats import plural
 
@@ -50,15 +53,6 @@ MAX_FILE_BYTES = 5 * 1024 * 1024     # состав актива — это де
 PREVIEW_LIMIT = 12                   # сколько строк показывать в сводке
 FLOOD_MESSAGE_LINK = re.compile(r"^https?://t\.me/c(?:[/?#]|$)", re.IGNORECASE)
 FLOOD_MESSAGE_PATH = re.compile(r"/c/([1-9][0-9]{0,11})/(?:([1-9][0-9]{0,9})/)?([1-9][0-9]{0,9})")
-
-
-def owner_id() -> int | None:
-    raw = os.getenv("OWNER_ID", "").strip()
-    try:
-        return int(raw) if raw else None
-    except ValueError:
-        logger.error("OWNER_ID должен быть числом, а не %r", raw)
-        return None
 
 
 def can_post_to_flood(user: User | None) -> bool:
@@ -463,6 +457,74 @@ async def cb_apply(call: CallbackQuery, state: FSMContext):
 @admin_router.callback_query(Admin.confirm, F.data == f"{CB}:apply_drop", AdminPrivate())
 async def cb_apply_drop(call: CallbackQuery, state: FSMContext):
     await _apply(call, state, drop_missing=True)
+
+
+# ─────────────────────────── игровые муты ───────────────────────────
+
+async def _game_target(message: Message, tag: str) -> User | None:
+    reply = message.reply_to_message
+    if reply:
+        if tag or reply.sender_chat or reply.chat.id != message.chat.id:
+            return None
+        return reply.from_user
+    if not tag:
+        return None
+
+    # Даже если автор ещё не попал в статистику, он мог получить мут ответом.
+    async with async_session_maker() as session:
+        uid = await session.scalar(select(DeadSoul.user_id).where(
+            DeadSoul.chat_id == message.chat.id,
+            func.lower(DeadSoul.username) == tag,
+        ))
+    if uid is None:
+        await flush_stats()
+        uid, _, _ = await _by_tag(message.bot, tag)
+    if uid is None:
+        return None
+    # Старые теги из анкеты и статистики могли перейти к другому человеку.
+    member = await message.bot.get_chat_member(message.chat.id, uid)
+    if member.status in ("left", "kicked") or not getattr(member, "is_member", True):
+        return None
+    if (member.user.username or "").casefold() != tag:
+        return None
+    return member.user
+
+
+@admin_router.message(owner_game_command)
+async def game_mute(message: Message):
+    """Мут в текущем чате без изменения статистики дуэлей и теневой модерации."""
+    command, *args = message.text.casefold().split()
+    mute = command == "!мут"
+    chat_id = message.chat.id
+    try:
+        user = await _game_target(message, args[0][1:] if args else "")
+        if not user or user.is_bot:
+            await message.reply(f"Ответь командой {command} на сообщение участника или укажи один @ник.")
+            return
+        if mute:
+            me = await message.bot.get_chat_member(chat_id, message.bot.id)
+            if not getattr(me, "can_delete_messages", False):
+                await message.reply("Для игрового мута мне нужно право удалять сообщения.")
+                return
+    except TelegramAPIError:
+        await message.reply("Не удалось проверить участника или права бота. Мут не изменён.")
+        return
+
+    who = (f"@{user.username}" if user.username else
+           f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>')
+    async with async_session_maker() as session:
+        dao = DuelDAO(session)
+        if mute:
+            soul = await dao.kill(chat_id, user.id, user.username or "", user.full_name)
+            text = f"🔇 {who} получил игровой мут до {soul.resurrect_at:%H:%M:%S} МСК."
+        else:
+            soul = await dao.is_dead(chat_id, user.id)
+            if soul and soul.resurrect_at > msk_now():
+                await dao.revive(soul)
+                text = f"🔊 {who} воскрес! Игровой мут снят."
+            else:
+                text = f"У {who} нет игрового мута."
+    await message.answer(text, parse_mode="HTML")
 
 
 # ─────────────────────────── воскрешение ───────────────────────────
