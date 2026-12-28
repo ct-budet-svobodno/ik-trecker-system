@@ -47,6 +47,8 @@ services:
       - ${BOT_ENV_FILE:-./bot/.env}
     environment:
       TRACKER_DB_PATH: /tracker-data/ik_tracker.db
+      BIRTHDAY_CHAT_ID: ${BIRTHDAY_CHAT_ID:--1004376207047}
+      BIRTHDAY_THREAD_ID: ${BIRTHDAY_THREAD_ID:-6}
       TRACKER_API_URL: http://backend:8000
       TELEGRAM_GAMES_CHAT_ID: ${TELEGRAM_GAMES_CHAT_ID:-}
     volumes:

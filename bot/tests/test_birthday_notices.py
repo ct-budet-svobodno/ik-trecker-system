@@ -32,6 +32,8 @@ class BirthdayNoticeTests(unittest.IsolatedAsyncioTestCase):
                     (6, NULL, 1, 'MANAGER', NULL),
                     (7, 107, 1, 'ADMIN', NULL);
                 INSERT INTO direction_heads VALUES (3);
+                ALTER TABLE users ADD COLUMN full_name TEXT DEFAULT 'Иван';
+                UPDATE users SET full_name = 'Мария & <Маша>' WHERE id = 1;
             """)
         engine = create_async_engine(f"sqlite+aiosqlite:///{Path(directory.name) / 'bot.db'}")
         self.addAsyncCleanup(engine.dispose)
@@ -47,30 +49,59 @@ class BirthdayNoticeTests(unittest.IsolatedAsyncioTestCase):
                     fio=name, birthday=birthday, is_active=active, tg_username="", email="",
                     studak=0, group="", phone="", clothes_size="", someone_div="", ik_div="",
                 ))
-        self.enterContext(patch.dict(os.environ, {"TRACKER_DB_PATH": str(tracker)}))
+        self.enterContext(patch.dict(os.environ, {
+            "TRACKER_DB_PATH": str(tracker),
+            "BIRTHDAY_CHAT_ID": "-1004376207047",
+            "BIRTHDAY_THREAD_ID": "6",
+        }))
         self.enterContext(patch.object(birthday_notices, "async_session_maker", async_sessionmaker(engine)))
         self.bot = AsyncMock()
-        self.now = datetime(2026, 2, 28, 9)
+        self.now = datetime(2026, 2, 27)
 
-    async def test_daily_digest_only_to_linked_active_leaders(self):
-        await birthday_notices._tick(self.bot, self.now - timedelta(minutes=1))
+    async def test_midnight_digest_mentions_only_active_linked_leaders(self):
+        await birthday_notices._tick(self.bot, self.now - timedelta(seconds=1))
         self.bot.send_message.assert_not_awaited()
-
         await birthday_notices._tick(self.bot, self.now)
         await birthday_notices._tick(self.bot, self.now + timedelta(hours=1))
-        calls = self.bot.send_message.await_args_list
-        self.assertEqual([call.args[0] for call in calls], [101, 102, 103])
-        for call in calls:
-            self.assertIn("• Анна\n• Борис", call.args[1])
-            self.assertNotIn("Виктор", call.args[1])
+        self.bot.send_message.assert_awaited_once()
+        call = self.bot.send_message.await_args
+        self.assertEqual(call.args[0], -1004376207047)
+        self.assertEqual(call.kwargs["message_thread_id"], 6)
+        self.assertEqual(call.kwargs["parse_mode"], "HTML")
+        text = call.args[1]
+        self.assertIn("• Анна\n• Борис", text)
+        self.assertNotIn("Виктор", text)
+        self.assertIn("Мария &amp; &lt;Маша&gt;", text)
+        self.assertEqual(text.count("tg://user?id="), 3)
+        for uid in (101, 102, 103):
+            self.assertIn(f'tg://user?id={uid}"', text)
 
-    async def test_retries_only_the_recipient_with_a_temporary_failure(self):
-        self.bot.send_message.side_effect = [OSError("network"), None, None, None]
+    async def test_vasya_only_on_december_29_at_midnight(self):
+        midnight = datetime(2026, 12, 29)
+        await birthday_notices._tick(self.bot, midnight - timedelta(seconds=1))
+        self.bot.send_message.assert_not_awaited()
+        await birthday_notices._tick(self.bot, midnight)
+        self.bot.send_message.assert_awaited_once()
+        text = self.bot.send_message.await_args.args[1]
+        self.assertIn("Завтра, 30.12", text)
+        self.assertIn("Вася Пупкин (тест)", text)
+        for days in (1, 365):
+            await birthday_notices._tick(self.bot, midnight + timedelta(days=days))
+        self.bot.send_message.assert_awaited_once()
+
+    async def test_retries_after_network_failure(self):
+        self.bot.send_message.side_effect = [OSError("network"), None]
         with self.assertLogs(birthday_notices.logger, "ERROR"):
             await birthday_notices._tick(self.bot, self.now)
         await birthday_notices._tick(self.bot, self.now + timedelta(minutes=1))
+        self.bot.send_message.assert_awaited_once()
         await birthday_notices._tick(self.bot, self.now + timedelta(minutes=5))
-        self.assertEqual([call.args[0] for call in self.bot.send_message.await_args_list], [101, 102, 103, 101])
+        self.assertEqual(self.bot.send_message.await_count, 2)
+
+    async def test_missing_topic_does_not_send_to_general(self):
+        with patch.dict(os.environ, {"BIRTHDAY_THREAD_ID": ""}):
+            await birthday_notices._tick(self.bot, self.now)
+        self.bot.send_message.assert_not_awaited()
 
     async def test_no_message_without_birthdays(self):
         await birthday_notices._tick(self.bot, self.now + timedelta(days=1))
