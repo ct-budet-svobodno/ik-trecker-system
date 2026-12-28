@@ -92,7 +92,8 @@ async def _tick(bot: Bot, now: datetime) -> None:
     names = await _birthday_names(tomorrow)
     # Разовая проверка без фиктивной анкеты в общем реестре актива.
     if tomorrow == date(2026, 12, 30):
-        names.append("Вася Пупкин (тест)")
+        test_activist = Activists(fio="Вася Пупкин", ik_div="ЦТ, Дизайн")
+        names.append(f"{test_activist.fio} — {test_activist.ik_div} (тест)")
     if not names:
         return
 
@@ -105,7 +106,7 @@ async def _tick(bot: Bot, now: datetime) -> None:
         f'<a href="tg://user?id={uid}">{escape(name.strip() or "Руководитель")}</a>'
         for uid, name in leaders
     )
-    text = f"🎂 Завтра, {tomorrow:%d.%m}, день рождения у:\n"
+    text = f"🎂 Завтра, {tomorrow:%d.%m}, день рождения отмечают:\n"
     text += "\n".join(f"• {escape(name)}" for name in names)
     if mentions:
         text += f"\n\n{mentions}"

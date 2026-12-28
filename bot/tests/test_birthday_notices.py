@@ -84,7 +84,7 @@ class BirthdayNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.bot.send_message.assert_awaited_once()
         text = self.bot.send_message.await_args.args[1]
         self.assertIn("Завтра, 30.12", text)
-        self.assertIn("Вася Пупкин (тест)", text)
+        self.assertIn("Вася Пупкин — ЦТ, Дизайн (тест)", text)
         for days in (1, 365):
             await birthday_notices._tick(self.bot, midnight + timedelta(days=days))
         self.bot.send_message.assert_awaited_once()
